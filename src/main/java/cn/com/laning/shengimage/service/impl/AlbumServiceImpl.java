@@ -1,0 +1,210 @@
+package cn.com.laning.shengimage.service.impl;
+
+import cn.com.laning.shengimage.exception.BusinessException;
+import cn.com.laning.shengimage.exception.ErrorCode;
+import cn.com.laning.shengimage.exception.ThrowUtils;
+import cn.com.laning.shengimage.mapper.AlbumMapper;
+import cn.com.laning.shengimage.model.dto.album.AlbumAddRequest;
+import cn.com.laning.shengimage.model.dto.album.AlbumQueryRequest;
+import cn.com.laning.shengimage.model.entity.Album;
+import cn.com.laning.shengimage.model.entity.User;
+import cn.com.laning.shengimage.service.AlbumService;
+import cn.com.laning.shengimage.service.UserService;
+import cn.hutool.core.util.ObjUtil;
+import cn.hutool.core.util.StrUtil;
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.BeanUtils;
+import org.springframework.stereotype.Service;
+
+import javax.annotation.Resource;
+import java.util.Date;
+
+/**
+ * 针对表【album(相册)】的数据库操作 Service 实现
+ *
+ * 读代码顺序提示：Controller 收请求 -> 这个类写业务 -> ServiceImpl 自带的 save/getById 操作数据库。
+ *
+ * 本文件里有 3 处 TODO 等着你填，搜索 "TODO(你填" 就能定位。
+ */
+@Service
+@Slf4j
+public class AlbumServiceImpl extends ServiceImpl<AlbumMapper, Album>
+        implements AlbumService {
+
+    @Resource
+    private UserService userService;
+
+    /**
+     * 创建相册
+     */
+    @Override
+    public long createAlbum(AlbumAddRequest albumAddRequest, User loginUser) {
+        ThrowUtils.throwIf(albumAddRequest == null, ErrorCode.PARAMS_ERROR);
+        ThrowUtils.throwIf(loginUser == null, ErrorCode.NO_AUTH_ERROR);
+
+        // 1. DTO -> 实体（字段同名才能拷过去，所以 DTO 的字段名要和实体一致）
+        Album album = new Album();
+        BeanUtils.copyProperties(albumAddRequest, album);
+
+        // 2. 补默认值：私密优先（不传 isPublic 就当成私有）
+        if (album.getIsPublic() == null) {
+            album.setIsPublic(0);
+        }
+        // 新相册里还没有图片
+        album.setPictureCount(0L);
+        album.setEditTime(new Date());
+
+        // 3. 参数校验（规则写在 validAlbum 里，待你填）
+        this.validAlbum(album, true);
+
+        // 4. userId 从登录态取，绝不用前端传的值 —— 这是防越权的第一道关
+        album.setUserId(loginUser.getId());
+
+        // =====================================================================
+        // TODO(你填 1/3)：同一用户下相册名不能重复
+        //
+        // 要求：如果该用户已经有同名相册，抛
+        //       new BusinessException(ErrorCode.OPERATION_ERROR, "相册名已存在")
+        //
+        // 提示（MyBatis-Plus 的 lambdaQuery，一行就能查"是否存在"）：
+        //   boolean exists = this.lambdaQuery()
+        //           .eq(Album::getUserId, album.getUserId())
+        //           .eq(Album::getAlbumName, album.getAlbumName())
+        //           .exists();
+        //   ThrowUtils.throwIf(exists, ErrorCode.OPERATION_ERROR, "相册名已存在");
+        //
+        // 想一下：为什么条件里必须带 userId？
+        //   因为不同用户当然可以都有叫"旅行"的相册，只有"同一个人名下"才要求唯一。
+        // =====================================================================
+        boolean  exists =  this.lambdaQuery()
+                .eq(Album::getUserId, album.getUserId())
+                .eq(Album::getAlbumName, album.getAlbumName())
+                .exists();
+        ThrowUtils.throwIf(exists, ErrorCode.OPERATION_ERROR, "相册名已存在");
+
+
+
+        boolean result = this.save(album);
+        ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "创建相册失败");
+        return album.getId();
+    }
+
+    /**
+     * 校验相册参数
+     */
+    @Override
+    public void validAlbum(Album album, boolean add) {
+        ThrowUtils.throwIf(album == null, ErrorCode.PARAMS_ERROR);
+        album.setAlbumName(StrUtil.trim(album.getAlbumName()));
+        String albumName = album.getAlbumName();
+        if(add){
+            if(StrUtil.isBlank(albumName)){
+                throw new BusinessException(ErrorCode.PARAMS_ERROR, "相册名不能为空");
+            }
+        }
+        if (albumName != null) {
+            if (albumName.isEmpty()) {
+                throw new BusinessException(ErrorCode.PARAMS_ERROR, "相册名称不能为空");
+            }
+            if (albumName.length() > 30) {
+                throw new BusinessException(ErrorCode.PARAMS_ERROR, "相册名称过长");
+            }
+        }
+        if(StrUtil.isNotBlank(album.getIntroduction()) && (album.getIntroduction()).length() > 200){
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "简介过长");
+        }
+
+        // =====================================================================
+        // TODO(你填 2/3)：相册名校验
+        //
+        // 要求（对照 SpaceServiceImpl.validAlbum 的写法，一模一样就行）：
+        //   1) 新增时（add == true）名称不能为空：
+        //        StrUtil.isBlank(albumName) -> throw new BusinessException(ErrorCode.PARAMS_ERROR, "相册名称不能为空")
+        //   2) 名字两边可能有空格（" 旅行 "），先 trim，再把 trim 后的值写回 album：
+        //        album.setAlbumName(StrUtil.trim(albumName));
+        //      然后重新判断 trim 后是不是空的（防止用户只打空格）—— 这是"你以为填了其实是空"的经典坑
+        //   3) 长度上限 30 个字符（数据库 varchar(128) 是硬上限，业务上限更严，和空间名保持一致）：
+        //        超过就抛 PARAMS_ERROR "相册名称过长"
+        //   4) 简介 introduction 如果传了，长度不能超过 200：
+        //        StrUtil.isNotBlank(...) && length > 200 -> 抛 PARAMS_ERROR "简介过长"
+        //
+        // 注意：校验失败一律用 throw new BusinessException(ErrorCode.XXX, "给用户看的中文提示")
+        // =====================================================================
+
+        // 下面这行只是占位，保证现在能编译通过；你写完上面的逻辑后可以删掉它
+        log.debug("validAlbum 占位日志，albumName = {}, add = {}", albumName, add);
+    }
+
+    /**
+     * 校验用户对相册是否有操作权限
+     */
+    @Override
+    public void checkAlbumAuth(User loginUser, Album album) {
+        ThrowUtils.throwIf(loginUser == null, ErrorCode.NO_AUTH_ERROR);
+        ThrowUtils.throwIf(album == null, ErrorCode.NOT_FOUND_ERROR);
+        // 判断是否是本人
+        boolean isOwner = album.getUserId().equals(loginUser.getId());
+        // 判断是否是管理员
+        boolean isAdmin = userService.isAdmin(loginUser);
+        if(!isOwner && !isAdmin){
+            throw new BusinessException(ErrorCode.NO_AUTH_ERROR);
+        }
+
+
+
+        // =====================================================================
+        // TODO(你填 3/3)：越权校验（整个改造里最重要的一处，面试必问）
+        //
+        // 背景：如果把"删除相册"的 id 随便改一个数字，就能删掉别人的相册，
+        //       那就是越权漏洞。所有"操作已有数据"的接口都必须先过这一关。
+        //
+        // 要求：只有【相册创建者本人】或【管理员】才能操作，否则抛 NO_AUTH_ERROR。
+        //
+        // 提示：
+        //   boolean isOwner = album.getUserId().equals(loginUser.getId());
+        //   boolean isAdmin = userService.isAdmin(loginUser);
+        //   if (!isOwner && !isAdmin) {
+        //       throw new BusinessException(ErrorCode.NO_AUTH_ERROR);
+        //   }
+        //
+        // 顺便想清楚两个问题（想好就行，不用写代码）：
+        //   a) 公开分享到广场的相册（isPublic = 1），陌生人能删它吗？—— 不能，公开只代表"能看"。
+        //      所以这里不判断 isPublic，公开与否不影响"能不能改"。
+        //   b) 那"能看"的权限谁来管？—— 由广场列表接口负责，那里只查 isPublic = 1 的数据。
+        //      也就是说：写操作靠这个方法把关，读操作靠查询条件把关。
+        // =====================================================================
+
+        // 下面这行只是占位，你写完上面的逻辑后可以删掉它
+        log.debug("checkAlbumAuth 占位日志，albumId = {}", album.getId());
+    }
+
+    /**
+     * 获取查询条件
+     */
+    @Override
+    public QueryWrapper<Album> getQueryWrapper(AlbumQueryRequest albumQueryRequest) {
+        QueryWrapper<Album> queryWrapper = new QueryWrapper<>();
+        if (albumQueryRequest == null) {
+            return queryWrapper;
+        }
+        Long id = albumQueryRequest.getId();
+        Long userId = albumQueryRequest.getUserId();
+        String albumName = albumQueryRequest.getAlbumName();
+        Integer isPublic = albumQueryRequest.getIsPublic();
+        String sortField = albumQueryRequest.getSortField();
+        String sortOrder = albumQueryRequest.getSortOrder();
+
+        // 拼查询条件：第一个参数是"要不要拼这段条件"，第二个是列名（和实体字段名一致）
+        queryWrapper.eq(ObjUtil.isNotEmpty(id), "id", id);
+        queryWrapper.eq(ObjUtil.isNotEmpty(userId), "userId", userId);
+        queryWrapper.eq(ObjUtil.isNotEmpty(isPublic), "isPublic", isPublic);
+        queryWrapper.like(StrUtil.isNotBlank(albumName), "albumName", albumName);
+
+        // 排序。注意：sortField 是前端传来的，直接拼进 SQL 理论上存在注入风险，
+        // 这里先沿用项目里 SpaceServiceImpl 的现有写法，后续可以加字段白名单校验。
+        queryWrapper.orderBy(StrUtil.isNotEmpty(sortField), "ascend".equals(sortOrder), sortField);
+        return queryWrapper;
+    }
+}
