@@ -102,9 +102,17 @@ public class SpaceServiceImpl extends ServiceImpl<SpaceMapper, Space>
             }
         }
         // 修改空间时的校验
-        if (StrUtil.isNotBlank(spaceName) && spaceName.length() > 30) {
-            throw new BusinessException(ErrorCode.PARAMS_ERROR, "空间名称过长");
+        if(spaceName != null){
+            if(spaceName.isEmpty()){
+                throw new BusinessException(ErrorCode.PARAMS_ERROR, "名称不能为空");
+            }
+            if(spaceName.length() > 30){
+                throw new BusinessException(ErrorCode.PARAMS_ERROR, "空间名称过长");
+            }
         }
+//        if (StrUtil.isNotBlank(spaceName) && spaceName.length() > 30) {
+//            throw new BusinessException(ErrorCode.PARAMS_ERROR, "空间名称过长");
+//        }
         if (spaceLevel != null && spaceLevelEnum == null) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "空间级别不存在");
         }
