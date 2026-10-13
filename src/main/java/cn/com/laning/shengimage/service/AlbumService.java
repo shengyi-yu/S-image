@@ -1,11 +1,14 @@
 package cn.com.laning.shengimage.service;
 
 import cn.com.laning.shengimage.model.dto.album.AlbumAddRequest;
+import cn.com.laning.shengimage.model.dto.album.AlbumMovePictureRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumQueryRequest;
 import cn.com.laning.shengimage.model.entity.Album;
 import cn.com.laning.shengimage.model.entity.User;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.service.IService;
+
+import java.util.List;
 
 /**
  * 针对表【album(相册)】的数据库操作 Service
@@ -39,6 +42,58 @@ public interface AlbumService extends IService<Album> {
      * @param album     目标相册
      */
     void checkAlbumAuth(User loginUser, Album album);
+
+    /**
+     * 【测试专用】查某个用户的全部相册，包括被逻辑删除的
+     *
+     * 用途：和 listMyAlbums（过滤了已删除）对比，验证 @TableLogic 逻辑删除是否生效。
+     * 实现走 AlbumMapper 的手写 @Select，绕开 MP 自动加的 isDelete = 0 条件。
+     *
+     * @param userId 用户 id
+     * @return 全部相册（含 isDelete = 1 的）
+     */
+    List<Album> listMyAlbumsIncludingDeleted(Long userId);
+
+    /**
+     * 把图片放进相册 / 移出相册
+     *
+     * 【业务语义】
+     *   一张图同一时间只属于一个相册（picture.albumId 单值）。
+     *   targetAlbumId 为 null 表示"移出相册"，把 picture.albumId 置空（回到未分类）。
+     *
+     * 【事务边界】★★ 本步最难的地方，三件事必须同生共死
+     *   1. 改 picture.albumId（图片归属）
+     *   2. 改【旧相册】的 pictureCount（-1，如果这张图原来在某个相册里）
+     *   3. 改【新相册】的 pictureCount（+1，如果 targetAlbumId 非空）
+     *   任何一件失败，全部回滚。否则会出现"图在 A 相册，但 A 的计数是 0"这种脏数据。
+     *   实现方式：项目里用 TransactionTemplate 手动开事务，
+     *   参照 PictureServiceImpl.uploadPicture 的写法：
+     *       transactionTemplate.execute(status -> { ... return xxx; });
+     *
+     * 【权限校验】缺一不可
+     *   a. 图片必须是当前用户的（否则别人能改你图片的归属）
+     *   b. 目标相册必须是当前用户的（否则能往别人相册里塞图）
+     *      → 用 checkAlbumAuth(loginUser, targetAlbum) 判断
+     *
+     * 【封面维护】album.coverUrl 是冗余字段，必须一起维护，否则列表页显示错乱
+     *   - 移入时：如果目标相册还没有封面（coverUrl 为空），把这张图的 url 设为封面
+     *   - 移出时：如果移出的这张图正好是旧相册的封面，必须处理。
+     *     两种做法，选一种（在代码注释里说明为什么）：
+     *       简单做法：清空 coverUrl（用户可以手动再设封面）
+     *       进阶做法：取旧相册里剩下的第一张图当封面（要多查一次库）
+     *
+     * 【幂等性】
+     *   如果图片已经在目标相册里了（picture.albumId == targetAlbumId），
+     *   直接返回成功，不要重复加减 pictureCount —— 否则点两次按钮计数就错了。
+     *
+     * 【批量扩展】
+     *   以后要"一次移动多张图"，把 pictureId 改成 List<Long>，
+     *   在同一个事务里循环处理即可（跳过已经在目标相册的，保证幂等）。
+     *
+     * @param movePictureRequest 移动请求（pictureId + targetAlbumId）
+     * @param loginUser          当前登录用户（由 Controller 从 session 取，不信任前端）
+     */
+    void movePictureToAlbum(AlbumMovePictureRequest movePictureRequest, User loginUser);
 
     /**
      * 获取查询条件

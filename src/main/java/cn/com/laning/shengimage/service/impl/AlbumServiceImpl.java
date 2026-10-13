@@ -4,9 +4,12 @@ import cn.com.laning.shengimage.exception.BusinessException;
 import cn.com.laning.shengimage.exception.ErrorCode;
 import cn.com.laning.shengimage.exception.ThrowUtils;
 import cn.com.laning.shengimage.mapper.AlbumMapper;
+import cn.com.laning.shengimage.mapper.PictureMapper;
 import cn.com.laning.shengimage.model.dto.album.AlbumAddRequest;
+import cn.com.laning.shengimage.model.dto.album.AlbumMovePictureRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumQueryRequest;
 import cn.com.laning.shengimage.model.entity.Album;
+import cn.com.laning.shengimage.model.entity.Picture;
 import cn.com.laning.shengimage.model.entity.User;
 import cn.com.laning.shengimage.service.AlbumService;
 import cn.com.laning.shengimage.service.UserService;
@@ -17,9 +20,11 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.annotation.Resource;
 import java.util.Date;
+import java.util.List;
 
 /**
  * 针对表【album(相册)】的数据库操作 Service 实现
@@ -35,6 +40,16 @@ public class AlbumServiceImpl extends ServiceImpl<AlbumMapper, Album>
 
     @Resource
     private UserService userService;
+
+    @Resource
+    private PictureMapper pictureMapper;
+
+    /**
+     * 编程式事务（项目里的写法，参照 PictureServiceImpl.uploadPicture）
+     * 用它包住"改图片 + 改旧相册计数 + 改新相册计数"，任何一步失败全部回滚
+     */
+    @Resource
+    private TransactionTemplate transactionTemplate;
 
     /**
      * 创建相册
@@ -178,6 +193,112 @@ public class AlbumServiceImpl extends ServiceImpl<AlbumMapper, Album>
 
         // 下面这行只是占位，你写完上面的逻辑后可以删掉它
         log.debug("checkAlbumAuth 占位日志，albumId = {}", album.getId());
+    }
+
+    /**
+     * 【测试专用】查全部相册（含逻辑删除的），用于验证 @TableLogic 是否生效
+     *
+     * 这一行是测试基础设施，不是你的作业，我直接写好了。
+     * 注意它和 this.lambdaQuery().list() 的区别：
+     *   - lambdaQuery() 会自动加 isDelete = 0，看不到已删除的
+     *   - 这里走 mapper 的手写 @Select，原样执行 SQL，能看到 isDelete = 1 的
+     */
+    @Override
+    public List<Album> listMyAlbumsIncludingDeleted(Long userId) {
+        return this.baseMapper.selectAllByUserIdIncludingDeleted(userId);
+    }
+
+    /**
+     * 把图片放进相册 / 移出相册
+     * （业务语义、事务边界、权限要求，详见 AlbumService.movePictureToAlbum 的 Javadoc）
+     */
+    @Override
+    public void movePictureToAlbum(AlbumMovePictureRequest movePictureRequest, User loginUser) {
+        // =====================================================================
+        // TODO(你填)：实现这个方法。下面是"菜谱"，照着做，但代码要自己写。
+        //
+        // ─────────────────────────────────────────────────────────────
+        // 第 1 步：查数据（在事务外面查，事务里只做"改"）
+        // ─────────────────────────────────────────────────────────────
+        //   1.1 从 movePictureRequest 取 pictureId、targetAlbumId
+        //   1.2 查图片：
+        //       Picture picture = pictureMapper.selectById(pictureId);
+        //       查不到 -> throw new BusinessException(ErrorCode.NOT_FOUND_ERROR, "图片不存在")
+        //   1.3 查目标相册（targetAlbumId 可能是 null！分两种情况）：
+        //       Album targetAlbum = null;
+        //       if (targetAlbumId != null) {
+        //           targetAlbum = this.getById(targetAlbumId);   // this = 本类，getById 是 ServiceImpl 白送的
+        //           查不到 -> throw new BusinessException(ErrorCode.NOT_FOUND_ERROR, "相册不存在")
+        //       }
+        //
+        // ─────────────────────────────────────────────────────────────
+        // 第 2 步：权限校验（★安全，缺一不可）
+        // ─────────────────────────────────────────────────────────────
+        //   2.1 图片必须是当前用户的（否则别人能改你图片的归属）：
+        //       if (!picture.getUserId().equals(loginUser.getId()) && !userService.isAdmin(loginUser)) {
+        //           throw new BusinessException(ErrorCode.NO_AUTH_ERROR);
+        //       }
+        //   2.2 目标相册必须是当前用户的（否则能往别人相册塞图）：
+        //       if (targetAlbum != null) {
+        //           this.checkAlbumAuth(loginUser, targetAlbum);   // ← 复用你写过的越权校验！
+        //       }
+        //
+        // ─────────────────────────────────────────────────────────────
+        // 第 3 步：幂等性判断（★别忘了，否则点两次按钮计数就错）
+        // ─────────────────────────────────────────────────────────────
+        //   Long oldAlbumId = picture.getAlbumId();    // 图片原来在哪个相册（可能是 null）
+        //   if (ObjUtil.equals(oldAlbumId, targetAlbumId)) {
+        //       return;      // 已经在目标位置了，什么都不做，直接返回
+        //   }
+        //   注意用 ObjUtil.equals 而不是 == ：两个都是 null 时，null == null 在基本类型比较里OK，
+        //   但 Long 是对象，用 .equals 比较更稳，而 oldAlbumId 可能是 null，直接 .equals 会 NPE。
+        //
+        // ─────────────────────────────────────────────────────────────
+        // 第 4 步：事务（★★ 本步核心，三件事同生共死）
+        // ─────────────────────────────────────────────────────────────
+        //   参照 PictureServiceImpl.uploadPicture 的写法：
+        //
+        //   transactionTemplate.execute(status -> {
+        //       // 4.1 改图片归属
+        //       // ⚠️⚠️ 隐藏坑：MyBatis-Plus 的 updateById 会【跳过 null 字段】！
+        //       //      所以想把 albumId 置空（移出相册），用 updateById 是【做不到】的，
+        //       //      必须用 LambdaUpdateWrapper 显式 set：
+        //       pictureMapper.update(null, new LambdaUpdateWrapper<Picture>()
+        //               .eq(Picture::getId, picture.getId())
+        //               .set(Picture::getAlbumId, targetAlbumId));   // null 也能 set 进去
+        //       ← 想不到这个就会中招：移出相册时 albumId 纹丝不动，但你没报错，静默失败
+        //
+        //       // 4.2 旧相册计数 -1（如果原来在某个相册里）
+        //       if (oldAlbumId != null) {
+        //           this.lambdaUpdate().eq(Album::getId, oldAlbumId)
+        //                   .setSql("pictureCount = pictureCount - 1").update();
+        //       }
+        //
+        //       // 4.3 新相册计数 +1（如果目标相册非 null）
+        //       if (targetAlbumId != null) {
+        //           this.lambdaUpdate().eq(Album::getId, targetAlbumId)
+        //                   .setSql("pictureCount = pictureCount + 1").update();
+        //       }
+        //
+        //       // 4.4 封面维护（简单做法）：
+        //       //   移入时：如果目标相册 coverUrl 为空 -> 把这张图的 url 设为封面
+        //       //   移出时：如果旧相册的 coverUrl 就是这张图的 url -> 清空旧相册的 coverUrl
+        //       //   （在代码里写一句注释说明为什么选"清空"而不是"自动选下一张"）
+        //
+        //       return true;
+        //   });
+        //
+        // ─────────────────────────────────────────────────────────────
+        // 已经注入好的东西（直接用，不用自己写）：
+        //   pictureMapper         —— 操作 picture 表
+        //   transactionTemplate   —— 开事务
+        //   userService           —— 判断是不是管理员
+        //   this                  —— 本类，能调 getById / lambdaUpdate / checkAlbumAuth
+        // 需要自己 import 的类：
+        //   com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper
+        // =====================================================================
+
+        throw new UnsupportedOperationException("movePictureToAlbum 还没实现，先跑起来会看到这个异常");
     }
 
     /**

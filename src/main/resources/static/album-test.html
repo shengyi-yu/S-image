@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>相册模块测试页</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    font-family: "Microsoft YaHei", system-ui, sans-serif;
+    margin: 0; padding: 24px;
+    background: #f5f6f8; color: #222;
+  }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .subtitle { color: #888; font-size: 13px; margin-bottom: 20px; }
+  section {
+    background: #fff; border-radius: 8px; padding: 16px 20px;
+    margin-bottom: 16px; box-shadow: 0 1px 3px rgba(0,0,0,.06);
+  }
+  h2 { font-size: 15px; margin: 0 0 12px; padding-bottom: 8px; border-bottom: 1px solid #eee; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+  input {
+    padding: 7px 10px; border: 1px solid #d0d4da; border-radius: 5px;
+    font-size: 14px; min-width: 160px;
+  }
+  button {
+    padding: 7px 16px; border: 0; border-radius: 5px; cursor: pointer;
+    background: #2d6cdf; color: #fff; font-size: 14px;
+  }
+  button:hover { background: #1f57bd; }
+  button.gray { background: #eef1f5; color: #333; }
+  button.gray:hover { background: #e0e5ec; }
+  button.danger { background: #e05a5a; }
+  button.danger:hover { background: #c74343; }
+  button:disabled { background: #c8ccd2; cursor: not-allowed; }
+  pre {
+    background: #f7f8fa; border: 1px solid #e5e8ed; border-radius: 5px;
+    padding: 10px; font-size: 12px; overflow: auto; max-height: 220px; margin: 8px 0 0;
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
+  th, td { border: 1px solid #e5e8ed; padding: 7px 9px; text-align: left; }
+  th { background: #f7f8fa; font-weight: 600; }
+  .deleted { background: #fff2f2; color: #b35; }
+  .ok { color: #2a9d5c; font-weight: 600; }
+  .bad { color: #d94a4a; font-weight: 600; }
+  .hint {
+    background: #fff8e6; border-left: 3px solid #f0b429;
+    padding: 10px 12px; border-radius: 4px; font-size: 13px; margin-top: 12px;
+    line-height: 1.7;
+  }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 900px) { .cols { grid-template-columns: 1fr; } }
+  .tag {
+    display: inline-block; padding: 1px 7px; border-radius: 3px;
+    font-size: 11px; font-weight: 600;
+  }
+  .tag.del { background: #ffe0e0; color: #c33; }
+  .tag.live { background: #dff5e6; color: #2a9d5c; }
+
+  /* 右上角浮层提示：错误飘红、成功飘绿 */
+  #toast {
+    position: fixed; top: 20px; right: 20px; z-index: 999;
+    padding: 12px 18px; border-radius: 6px; color: #fff;
+    font-size: 14px; opacity: 0; pointer-events: none;
+    transition: opacity .25s; max-width: 380px;
+    box-shadow: 0 4px 14px rgba(0,0,0,.18);
+  }
+  #toast.show { opacity: 1; }
+  #toast.error { background: #e05a5a; }
+  #toast.success { background: #2a9d5c; }
+</style>
+</head>
+<body>
+
+<div id="toast"></div>
+
+<h1>相册模块测试页</h1>
+<div class="subtitle">
+  用来验证「新增 / 删除 / 逻辑删除」的行为。后端地址：<code>http://localhost:8123/api</code>
+</div>
+
+<section>
+  <h2>① 登录（不登录后面都调不通）</h2>
+  <div class="row">
+    <input id="account" value="aitest2026" placeholder="账号">
+    <input id="password" type="password" value="12345678" placeholder="密码">
+    <button onclick="login()">登录</button>
+    <span id="loginStatus"></span>
+  </div>
+</section>
+
+<section>
+  <h2>② 创建相册</h2>
+  <div class="row">
+    <input id="newName" placeholder="相册名称，如：周末照片">
+    <button onclick="createAlbum()">创建</button>
+    <button class="gray" onclick="createAlbum('   ')">试试全空格（应被拒）</button>
+    <button class="gray" onclick="createAlbum('')">试试空串（应被拒）</button>
+  </div>
+</section>
+
+<section>
+  <h2>③ 对比视图：逻辑删除到底生效了吗？</h2>
+  <div class="row">
+    <button class="gray" onclick="refresh()">刷新两边数据</button>
+  </div>
+  <div class="cols">
+    <div>
+      <h2 style="border:0;padding:0;margin:8px 0;">左：应用视角 <code>/album/list/my</code></h2>
+      <div style="font-size:12px;color:#888;">
+        走 MyBatis-Plus 的 lambdaQuery，<b>自动过滤 isDelete = 0</b>
+      </div>
+      <div id="appView"></div>
+    </div>
+    <div>
+      <h2 style="border:0;padding:0;margin:8px 0;">右：数据库视角 <code>/album/debug/my-all</code></h2>
+      <div style="font-size:12px;color:#888;">
+        走手写 @Select，<b>原样执行 SQL，能看到 isDelete = 1 的行</b>
+      </div>
+      <div id="dbView"></div>
+    </div>
+  </div>
+  <div class="hint">
+    <b>怎么判断逻辑删除生效？</b><br>
+    点「创建」建一个相册 → 两边都看到它 → 点「删除」→
+    <span class="ok">左边看不到了</span>，但
+    <span class="bad">右边还能看到它，且 isDelete = 1（红色行）</span>。
+    <b>两边不一致 = 逻辑删除生效</b>（数据没真删，只是被标记了）。<br>
+    如果右边也看不到它了，那就是真删了，@TableLogic 没生效。
+  </div>
+</section>
+
+<section>
+  <h2>④ 响应日志（每次调用的原始返回）</h2>
+  <pre id="log">（还没有调用记录）</pre>
+</section>
+
+<script>
+const BASE = '/api';
+let logLines = [];
+
+function log(label, data) {
+  const time = new Date().toLocaleTimeString();
+  logLines.unshift(`[${time}] ${label}\n${JSON.stringify(data, null, 2)}`);
+  if (logLines.length > 20) logLines.pop();
+  document.getElementById('log').textContent = logLines.join('\n\n────────────────────\n\n');
+}
+
+// 浮层提示：错误（code != 0）飘红，成功飘绿，2.5 秒后自动消失
+function toast(msg, type) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.className = 'show ' + (type || 'success');
+  clearTimeout(el._t);
+  el._t = setTimeout(() => { el.className = ''; }, 2500);
+}
+
+async function call(path, options = {}) {
+  try {
+    const res = await fetch(BASE + path, {
+      credentials: 'include',          // 带上 Cookie（登录态在 session 里）
+      headers: { 'Content-Type': 'application/json' },
+      ...options
+    });
+    const data = await res.json();
+    log(path, data);
+    // 只有真正的写操作才弹成功提示，查询不弹（不然刷新一次弹一堆）
+    if (data && data.code === 0) {
+      if (options.method === 'POST' && !path.includes('/list/') && !path.includes('/debug/')) {
+        toast('✅ 操作成功', 'success');
+      }
+    } else if (data) {
+      toast(`❌ [${data.code}] ${data.message || '未知错误'}`, 'error');
+    }
+    return data;
+  } catch (e) {
+    log(path + ' 【请求异常】', { error: e.message });
+    toast('❌ 网络异常：' + e.message, 'error');
+    return null;
+  }
+}
+
+async function login() {
+  const account = document.getElementById('account').value;
+  const password = document.getElementById('password').value;
+  const data = await call('/user/login', {
+    method: 'POST',
+    body: JSON.stringify({ userAccount: account, userPassword: password })
+  });
+  const el = document.getElementById('loginStatus');
+  if (data && data.code === 0) {
+    el.innerHTML = '<span class="ok">✅ 登录成功：' + data.data.userAccount + '</span>';
+    refresh();
+  } else {
+    el.innerHTML = '<span class="bad">❌ ' + (data ? data.message : '请求失败') + '</span>';
+  }
+}
+
+async function createAlbum(forcedName) {
+  const name = forcedName !== undefined
+    ? forcedName
+    : document.getElementById('newName').value;
+  await call('/album/add', {
+    method: 'POST',
+    body: JSON.stringify({ albumName: name })
+  });
+  refresh();
+}
+
+async function deleteAlbum(id) {
+  if (!confirm('确认删除相册 ' + id + ' ？（逻辑删除，数据还在库里）')) return;
+  await call('/album/delete', {
+    method: 'POST',
+    // ★ 关键：id 必须以【字符串】形式发送，绝不能变成 JS 数字。
+    // 雪花 id 是 19 位，超过 JS 安全整数范围（Number.MAX_SAFE_INTEGER 只有 16 位），
+    // 一旦被当数字解析，末尾几位会被抹成 0，后端就找不到这条数据了。
+    // 后端 JsonConfig 把 Long 序列化成字符串就是为了防这个 —— 前端必须配合，全程当字符串用。
+    body: JSON.stringify({ id: String(id) })
+  });
+  refresh();
+}
+
+function renderTable(rows, showDelete) {
+  if (!rows || rows.length === 0) return '<div style="color:#999;padding:12px 0;">（没有数据）</div>';
+  let html = '<table><tr><th>id</th><th>相册名</th><th>图片数</th><th>isDelete</th>' +
+             (showDelete ? '<th>操作</th>' : '') + '</tr>';
+  for (const r of rows) {
+    const cls = r.isDelete === 1 ? 'deleted' : '';
+    const tag = r.isDelete === 1
+      ? '<span class="tag del">已删除</span>'
+      : '<span class="tag live">正常</span>';
+    html += `<tr class="${cls}">
+      <td>${r.id}</td>
+      <td>「${r.albumName}」</td>
+      <td>${r.pictureCount}</td>
+      <td>${r.isDelete} ${tag}</td>
+      ${showDelete ? `<td><button class="danger" onclick="deleteAlbum('${r.id}')">删除</button></td>` : ''}
+    </tr>`;
+  }
+  return html + '</table>';
+}
+
+async function refresh() {
+  const app = await call('/album/list/my', {
+    method: 'POST',
+    body: JSON.stringify({ pageSize: 20 })
+  });
+  const db = await call('/album/debug/my-all', { method: 'POST', body: '{}' });
+
+  document.getElementById('appView').innerHTML =
+    renderTable(app && app.data ? app.data.records : [], true);
+  document.getElementById('dbView').innerHTML =
+    renderTable(db ? db.data : [], false);
+}
+
+refresh();
+</script>
+</body>
+</html>

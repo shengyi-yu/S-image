@@ -6,6 +6,7 @@ import cn.com.laning.shengimage.common.ResultUtils;
 import cn.com.laning.shengimage.exception.ErrorCode;
 import cn.com.laning.shengimage.exception.ThrowUtils;
 import cn.com.laning.shengimage.model.dto.album.AlbumAddRequest;
+import cn.com.laning.shengimage.model.dto.album.AlbumMovePictureRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumQueryRequest;
 import cn.com.laning.shengimage.model.entity.Album;
 import cn.com.laning.shengimage.model.entity.User;
@@ -20,6 +21,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import javax.annotation.Resource;
 import javax.servlet.http.HttpServletRequest;
+import java.util.List;
 
 /**
  * 相册接口
@@ -111,5 +113,44 @@ public class AlbumController {
         boolean result = albumService.removeById(id);
         ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR);
         return ResultUtils.success(true);
+    }
+
+    /**
+     * 把图片放进相册 / 移出相册
+     *
+     * 请求体：{"pictureId": 123, "targetAlbumId": 456}   ← 移进相册 456
+     *        {"pictureId": 123}                          ← targetAlbumId 省略 = 移出相册
+     *
+     * 这里只做三件事（业务全在 Service 里，含事务和权限）：
+     *   1. 校验参数格式（pictureId 必须有）
+     *   2. 取登录用户
+     *   3. 调 service
+     */
+    @PostMapping("/move-picture")
+    public BaseResponse<Boolean> movePicture(@RequestBody AlbumMovePictureRequest movePictureRequest,
+                                             HttpServletRequest request) {
+        // pictureId 是 Long（包装类型），必须先判 null 再比大小，否则 null 会拆箱 NPE
+        ThrowUtils.throwIf(movePictureRequest == null || movePictureRequest.getPictureId() == null
+                || movePictureRequest.getPictureId() <= 0, ErrorCode.PARAMS_ERROR, "图片 id 不能为空");
+        User loginUser = userService.getLoginUser(request);
+        albumService.movePictureToAlbum(movePictureRequest, loginUser);
+        return ResultUtils.success(true);
+
+
+    }
+
+    /**
+     * 【仅测试用】返回我的全部相册，包括被逻辑删除的
+     *
+     * 用途：和 /album/list/my 对比，验证 @TableLogic 逻辑删除是否生效。
+     *   /album/list/my   → 只看得到 isDelete = 0 的
+     *   /album/debug/my-all → isDelete = 1 的也能看到
+     *
+     * ⚠️ 生产环境不该暴露这种"能看到已删数据"的接口，这里只服务于静态测试页。
+     */
+    @PostMapping("/debug/my-all")
+    public BaseResponse<List<Album>> debugListMyAll(HttpServletRequest request) {
+        User loginUser = userService.getLoginUser(request);
+        return ResultUtils.success(albumService.listMyAlbumsIncludingDeleted(loginUser.getId()));
     }
 }
