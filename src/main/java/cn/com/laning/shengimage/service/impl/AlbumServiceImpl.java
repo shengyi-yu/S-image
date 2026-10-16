@@ -12,10 +12,13 @@ import cn.com.laning.shengimage.model.entity.Album;
 import cn.com.laning.shengimage.model.entity.Picture;
 import cn.com.laning.shengimage.model.entity.User;
 import cn.com.laning.shengimage.service.AlbumService;
+import cn.com.laning.shengimage.service.PictureAiService;
+import cn.com.laning.shengimage.service.PictureService;
 import cn.com.laning.shengimage.service.UserService;
 import cn.hutool.core.util.ObjUtil;
 import cn.hutool.core.util.StrUtil;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
@@ -43,6 +46,8 @@ public class AlbumServiceImpl extends ServiceImpl<AlbumMapper, Album>
 
     @Resource
     private PictureMapper pictureMapper;
+    @Resource
+    private PictureService pictureService;
 
     /**
      * 编程式事务（项目里的写法，参照 PictureServiceImpl.uploadPicture）
@@ -214,91 +219,76 @@ public class AlbumServiceImpl extends ServiceImpl<AlbumMapper, Album>
      */
     @Override
     public void movePictureToAlbum(AlbumMovePictureRequest movePictureRequest, User loginUser) {
-        // =====================================================================
-        // TODO(你填)：实现这个方法。下面是"菜谱"，照着做，但代码要自己写。
-        //
-        // ─────────────────────────────────────────────────────────────
-        // 第 1 步：查数据（在事务外面查，事务里只做"改"）
-        // ─────────────────────────────────────────────────────────────
-        //   1.1 从 movePictureRequest 取 pictureId、targetAlbumId
-        //   1.2 查图片：
-        //       Picture picture = pictureMapper.selectById(pictureId);
-        //       查不到 -> throw new BusinessException(ErrorCode.NOT_FOUND_ERROR, "图片不存在")
-        //   1.3 查目标相册（targetAlbumId 可能是 null！分两种情况）：
-        //       Album targetAlbum = null;
-        //       if (targetAlbumId != null) {
-        //           targetAlbum = this.getById(targetAlbumId);   // this = 本类，getById 是 ServiceImpl 白送的
-        //           查不到 -> throw new BusinessException(ErrorCode.NOT_FOUND_ERROR, "相册不存在")
-        //       }
-        //
-        // ─────────────────────────────────────────────────────────────
-        // 第 2 步：权限校验（★安全，缺一不可）
-        // ─────────────────────────────────────────────────────────────
-        //   2.1 图片必须是当前用户的（否则别人能改你图片的归属）：
-        //       if (!picture.getUserId().equals(loginUser.getId()) && !userService.isAdmin(loginUser)) {
-        //           throw new BusinessException(ErrorCode.NO_AUTH_ERROR);
-        //       }
-        //   2.2 目标相册必须是当前用户的（否则能往别人相册塞图）：
-        //       if (targetAlbum != null) {
-        //           this.checkAlbumAuth(loginUser, targetAlbum);   // ← 复用你写过的越权校验！
-        //       }
-        //
-        // ─────────────────────────────────────────────────────────────
-        // 第 3 步：幂等性判断（★别忘了，否则点两次按钮计数就错）
-        // ─────────────────────────────────────────────────────────────
-        //   Long oldAlbumId = picture.getAlbumId();    // 图片原来在哪个相册（可能是 null）
-        //   if (ObjUtil.equals(oldAlbumId, targetAlbumId)) {
-        //       return;      // 已经在目标位置了，什么都不做，直接返回
-        //   }
-        //   注意用 ObjUtil.equals 而不是 == ：两个都是 null 时，null == null 在基本类型比较里OK，
-        //   但 Long 是对象，用 .equals 比较更稳，而 oldAlbumId 可能是 null，直接 .equals 会 NPE。
-        //
-        // ─────────────────────────────────────────────────────────────
-        // 第 4 步：事务（★★ 本步核心，三件事同生共死）
-        // ─────────────────────────────────────────────────────────────
-        //   参照 PictureServiceImpl.uploadPicture 的写法：
-        //
-        //   transactionTemplate.execute(status -> {
-        //       // 4.1 改图片归属
-        //       // ⚠️⚠️ 隐藏坑：MyBatis-Plus 的 updateById 会【跳过 null 字段】！
-        //       //      所以想把 albumId 置空（移出相册），用 updateById 是【做不到】的，
-        //       //      必须用 LambdaUpdateWrapper 显式 set：
-        //       pictureMapper.update(null, new LambdaUpdateWrapper<Picture>()
-        //               .eq(Picture::getId, picture.getId())
-        //               .set(Picture::getAlbumId, targetAlbumId));   // null 也能 set 进去
-        //       ← 想不到这个就会中招：移出相册时 albumId 纹丝不动，但你没报错，静默失败
-        //
-        //       // 4.2 旧相册计数 -1（如果原来在某个相册里）
-        //       if (oldAlbumId != null) {
-        //           this.lambdaUpdate().eq(Album::getId, oldAlbumId)
-        //                   .setSql("pictureCount = pictureCount - 1").update();
-        //       }
-        //
-        //       // 4.3 新相册计数 +1（如果目标相册非 null）
-        //       if (targetAlbumId != null) {
-        //           this.lambdaUpdate().eq(Album::getId, targetAlbumId)
-        //                   .setSql("pictureCount = pictureCount + 1").update();
-        //       }
-        //
-        //       // 4.4 封面维护（简单做法）：
-        //       //   移入时：如果目标相册 coverUrl 为空 -> 把这张图的 url 设为封面
-        //       //   移出时：如果旧相册的 coverUrl 就是这张图的 url -> 清空旧相册的 coverUrl
-        //       //   （在代码里写一句注释说明为什么选"清空"而不是"自动选下一张"）
-        //
-        //       return true;
-        //   });
-        //
-        // ─────────────────────────────────────────────────────────────
-        // 已经注入好的东西（直接用，不用自己写）：
-        //   pictureMapper         —— 操作 picture 表
-        //   transactionTemplate   —— 开事务
-        //   userService           —— 判断是不是管理员
-        //   this                  —— 本类，能调 getById / lambdaUpdate / checkAlbumAuth
-        // 需要自己 import 的类：
-        //   com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper
-        // =====================================================================
+        Long pictureId = movePictureRequest.getPictureId();
+        Long targetAlbumId = movePictureRequest.getTargetAlbumId();
 
-        throw new UnsupportedOperationException("movePictureToAlbum 还没实现，先跑起来会看到这个异常");
+        // ① 查数据：事务外查，事务里只做"改"
+        Picture picture = pictureService.getById(pictureId);
+        ThrowUtils.throwIf(picture == null, ErrorCode.NOT_FOUND_ERROR, "图片不存在");
+
+        Album targetAlbum = null;
+        if (targetAlbumId != null) {
+            targetAlbum = this.getById(targetAlbumId);
+            ThrowUtils.throwIf(targetAlbum == null, ErrorCode.NOT_FOUND_ERROR, "相册不存在");
+        }
+        Long oldAlbumId = picture.getAlbumId();
+        Album oldAlbum = oldAlbumId != null ? this.getById(oldAlbumId) : null;
+
+        // ② 权限：图片和相册都必须是本人或管理员的
+        if (!picture.getUserId().equals(loginUser.getId()) && !userService.isAdmin(loginUser)) {
+            throw new BusinessException(ErrorCode.NO_AUTH_ERROR);
+        }
+        if (targetAlbum != null) {
+            this.checkAlbumAuth(loginUser, targetAlbum);
+        }
+
+        // ③ 幂等：已经在目标位置就直接返回，否则点两次按钮计数会错乱
+        if (ObjUtil.equals(oldAlbumId, targetAlbumId)) {
+            return;
+        }
+
+        // lambda 捕获的局部变量必须是"有效 final"（只能赋值一次），
+        // 而上面两个 Album 都是先声明后赋值，所以复制一份给 lambda 用（对象还是同一个）
+        final Album finalTargetAlbum = targetAlbum;
+        final Album finalOldAlbum = oldAlbum;
+
+        // ④ 事务：改归属 + 旧相册计数 + 新相册计数，三件事同生共死，任何一件失败全部回滚
+        transactionTemplate.execute(status -> {
+            // 4.1 改图片归属。用 LambdaUpdateWrapper 而不是 updateById —— 后者跳过 null，
+            //     移出相册时 albumId 根本置不了空（静默失败）
+            int pictureUpdated = pictureMapper.update(null, new LambdaUpdateWrapper<Picture>()
+                    .eq(Picture::getId, picture.getId())
+                    .set(Picture::getAlbumId, targetAlbumId));
+            ThrowUtils.throwIf(pictureUpdated <= 0, ErrorCode.OPERATION_ERROR, "图片归属更新失败");
+            // 4.2 旧相册计数 -1（如果原来在某个相册里）
+            if(oldAlbumId != null){
+                boolean update = this.lambdaUpdate().eq(Album::getId, oldAlbumId)
+                        .setSql("pictureCount = pictureCount - 1").update();
+                ThrowUtils.throwIf(!update, ErrorCode.OPERATION_ERROR, "旧相册额度扣减失败");
+            }
+            // 4.3 新相册计数 +1（如果目标相册非 null）
+            if(targetAlbumId != null){
+                boolean update = this.lambdaUpdate().eq(Album::getId, targetAlbumId)
+                        .setSql("pictureCount = pictureCount + 1").update();
+                ThrowUtils.throwIf(!update, ErrorCode.OPERATION_ERROR, "新相册额度新增失败");
+            }
+
+            // 4.4 封面维护：移入时目标相册没封面就用这张图；移出时若是封面就清空。
+            //     选"清空"而不是"自动挑下一张"：自动挑要多查一次库，且"哪张算下一张"本身是业务决策，
+            //     交给用户手动设置更清晰（有明确的"封面"概念，而不是隐式规则）
+            if (finalTargetAlbum != null && StrUtil.isBlank(finalTargetAlbum.getCoverUrl())) {
+                boolean coverSet = this.lambdaUpdate().eq(Album::getId, targetAlbumId)
+                        .set(Album::getCoverUrl, picture.getUrl()).update();
+                ThrowUtils.throwIf(!coverSet, ErrorCode.OPERATION_ERROR, "封面设置失败");
+            }
+            if (finalOldAlbum != null && picture.getUrl() != null
+                    && picture.getUrl().equals(finalOldAlbum.getCoverUrl())) {
+                boolean coverCleared = this.lambdaUpdate().eq(Album::getId, oldAlbumId)
+                        .set(Album::getCoverUrl, null).update();
+                ThrowUtils.throwIf(!coverCleared, ErrorCode.OPERATION_ERROR, "封面清理失败");
+            }
+            return true;
+        });
     }
 
     /**

@@ -15,6 +15,7 @@ import org.springframework.stereotype.Component;
  * 通过 HTTP 直连 Python 端的 ai-agent 服务（FastAPI）
  * 当前阶段不引入 Nacos/Feign，先跑通功能，后续再演进
  */
+
 @Slf4j
 @Component
 public class AiAgentClient {

@@ -100,6 +100,16 @@ public class Picture {
     private Long spaceId;
 
     /**
+     * 所属相册 id（为空表示未归类）
+     *
+     * 设计：一张图同一时间只属于一个相册（文件夹式）。
+     * albumId 和 spaceId 是两个独立维度：
+     *   spaceId 管"图存在谁的仓库、谁能看"（权限/配额）
+     *   albumId 管"图归到哪一类"（整理）
+     */
+    private Long albumId;
+
+    /**
      * 创建时间
      */
     private Date createTime;
