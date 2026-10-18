@@ -6,6 +6,7 @@ import cn.com.laning.shengimage.exception.ThrowUtils;
 import cn.com.laning.shengimage.mapper.AlbumMapper;
 import cn.com.laning.shengimage.mapper.PictureMapper;
 import cn.com.laning.shengimage.model.dto.album.AlbumAddRequest;
+import cn.com.laning.shengimage.model.dto.album.AlbumEditRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumMovePictureRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumQueryRequest;
 import cn.com.laning.shengimage.model.entity.Album;
@@ -109,6 +110,58 @@ public class AlbumServiceImpl extends ServiceImpl<AlbumMapper, Album>
         boolean result = this.save(album);
         ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "创建相册失败");
         return album.getId();
+    }
+
+    /**
+     * 编辑相册（增量更新：只改传了的字段）
+     * （详见 AlbumService.editAlbum 的 Javadoc）
+     */
+    @Override
+    public void editAlbum(AlbumEditRequest albumEditRequest, User loginUser) {
+        // TODO(你填)：四小段，按请求流程顺序写
+        //
+        // ① 查数据（事务外查，事务里只做"改"）
+        //    Album oldAlbum = this.getById(albumEditRequest.getId());
+        //    查不到 -> throw NOT_FOUND_ERROR "相册不存在"
+        Album oldalbum = this.getById(albumEditRequest.getId());
+        if(oldalbum == null){
+            throw new BusinessException(ErrorCode.NOT_FOUND_ERROR, "相册不存在");
+        }
+        // ② 越权校验
+        //    this.checkAlbumAuth(loginUser, oldAlbum);   ← 复用你写过的
+        this.checkAlbumAuth(loginUser, oldalbum);
+        // ③ 组装要改的字段（增量：只把非 null 的塞进去）
+        //    Album update = new Album();
+        //    update.setId(albumEditRequest.getId());
+        //    if (albumEditRequest.getAlbumName() != null) update.setAlbumName(albumEditRequest.getAlbumName());
+        //    if (albumEditRequest.getIntroduction() != null) update.setIntroduction(...);
+        //    if (albumEditRequest.getIsPublic() != null) update.setIsPublic(...);
+        //    update.setEditTime(new Date());
+        //
+        //    ★ 关键：先调 this.validAlbum(update, false) 校验，再更新。
+        //      add=false 允许 albumName 为 null（表示不改名），但传了就必须合法（trim 非空、≤30）
+        //      ← 这就是 validAlbum 那个 add 参数存在的意义，第 1 步埋的伏笔现在兑现
+        Album update = new Album();
+        update.setId(albumEditRequest.getId());
+        if(albumEditRequest.getAlbumName() != null) update.setAlbumName(albumEditRequest.getAlbumName());
+        if(albumEditRequest.getIntroduction() != null) update.setIntroduction(albumEditRequest.getIntroduction());
+        if(albumEditRequest.getIsPublic() != null) update.setIsPublic(albumEditRequest.getIsPublic());
+        update.setEditTime(new Date());
+        this.validAlbum(update, false);
+
+        // ④ 更新
+        //    boolean result = this.updateById(update);
+        //    ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "编辑相册失败");
+        //
+        //    ⚠️⚠️ 这里用 updateById 是【对的】！
+        //      和 movePictureToAlbum 里"必须用 LambdaUpdateWrapper"正好相反：
+        //        · 移出相册：需要把 albumId 【写成 null】→ updateById 做不到（跳过 null）
+        //        · 编辑相册：null 表示【这个字段不改】→ updateById 跳过 null 正是想要的
+        //      同一个机制，两种意图，选错就静默失败。
+
+        boolean result = this.updateById(update);
+        ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "相册编辑失败");
+//        throw new UnsupportedOperationException("editAlbum 还没实现");
     }
 
     /**

@@ -6,6 +6,7 @@ import cn.com.laning.shengimage.common.ResultUtils;
 import cn.com.laning.shengimage.exception.ErrorCode;
 import cn.com.laning.shengimage.exception.ThrowUtils;
 import cn.com.laning.shengimage.model.dto.album.AlbumAddRequest;
+import cn.com.laning.shengimage.model.dto.album.AlbumEditRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumMovePictureRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumQueryRequest;
 import cn.com.laning.shengimage.model.entity.Album;
@@ -152,5 +153,27 @@ public class AlbumController {
     public BaseResponse<List<Album>> debugListMyAll(HttpServletRequest request) {
         User loginUser = userService.getLoginUser(request);
         return ResultUtils.success(albumService.listMyAlbumsIncludingDeleted(loginUser.getId()));
+    }
+
+    /**
+     * 编辑相册（增量更新：只改传了的字段）
+     *
+     * 请求体示例：
+     *   {"id": 123, "albumName": "新名字"}          ← 只改名字
+     *   {"id": 123, "introduction": "新简介"}       ← 只改简介
+     *   {"id": 123, "isPublic": 1}                 ← 发布到广场
+     *   {"id": 123, "albumName": "新名字", "isPublic": 0}   ← 改多个字段
+     *
+     * 不传的字段 = 不修改（这就是 DTO 里全是包装类型的原因，null 是有意义的）
+     */
+    @PostMapping("/edit")
+    public BaseResponse<Boolean> editAlbum(@RequestBody AlbumEditRequest albumEditRequest,
+                                           HttpServletRequest request) {
+        // id 是 Long，必须先判 null 再比大小，否则 null 拆箱 NPE
+        ThrowUtils.throwIf(albumEditRequest == null || albumEditRequest.getId() == null
+                || albumEditRequest.getId() <= 0, ErrorCode.PARAMS_ERROR, "相册 id 不能为空");
+        User loginUser = userService.getLoginUser(request);
+        albumService.editAlbum(albumEditRequest, loginUser);
+        return ResultUtils.success(true);
     }
 }

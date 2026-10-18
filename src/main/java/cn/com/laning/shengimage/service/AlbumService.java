@@ -1,6 +1,7 @@
 package cn.com.laning.shengimage.service;
 
 import cn.com.laning.shengimage.model.dto.album.AlbumAddRequest;
+import cn.com.laning.shengimage.model.dto.album.AlbumEditRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumMovePictureRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumQueryRequest;
 import cn.com.laning.shengimage.model.entity.Album;
@@ -26,6 +27,17 @@ public interface AlbumService extends IService<Album> {
      * @return 新相册 id
      */
     long createAlbum(AlbumAddRequest albumAddRequest, User loginUser);
+
+    /**
+     * 编辑相册（增量更新：只改传了的字段）
+     *
+     * 和创建的关键区别：validAlbum(album, false) 允许名称为 null（表示不改名），
+     * 但如果传了名字，就必须是合法的（trim 后非空、长度 ≤ 30）。
+     *
+     * @param albumEditRequest 编辑请求（null 字段 = 不修改）
+     * @param loginUser        当前登录用户
+     */
+    void editAlbum(AlbumEditRequest albumEditRequest, User loginUser);
 
     /**
      * 校验相册参数
