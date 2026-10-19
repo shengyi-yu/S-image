@@ -3,12 +3,16 @@ package cn.com.laning.shengimage.service;
 import cn.com.laning.shengimage.model.dto.album.AlbumAddRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumEditRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumMovePictureRequest;
+import cn.com.laning.shengimage.model.dto.album.AlbumPublishRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumQueryRequest;
 import cn.com.laning.shengimage.model.entity.Album;
 import cn.com.laning.shengimage.model.entity.User;
+import cn.com.laning.shengimage.model.vo.AlbumVO;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.IService;
 
+import javax.servlet.http.HttpServletRequest;
 import java.util.List;
 
 /**
@@ -38,6 +42,27 @@ public interface AlbumService extends IService<Album> {
      * @param loginUser        当前登录用户
      */
     void editAlbum(AlbumEditRequest albumEditRequest, User loginUser);
+
+    /**
+     * 发布 / 取消发布相册到广场
+     *
+     * 单独一个方法而不是复用 editAlbum，因为"发布"是业务动作不是改字段 ——
+     * 4b 步会在这里插入敏感内容审查，4c 步会要求用户确认。
+     *
+     * @param albumPublishRequest 发布请求（id + 目标状态 isPublic 0/1）
+     * @param loginUser           当前登录用户
+     */
+    void publishAlbum(AlbumPublishRequest albumPublishRequest, User loginUser);
+
+    /**
+     * 实体转 VO（填充创建者信息）
+     */
+    AlbumVO getAlbumVO(Album album, HttpServletRequest request);
+
+    /**
+     * 分页实体转 VO（批量填充创建者，避免 N+1 查询）
+     */
+    Page<AlbumVO> getAlbumVOPage(Page<Album> albumPage, HttpServletRequest request);
 
     /**
      * 校验相册参数

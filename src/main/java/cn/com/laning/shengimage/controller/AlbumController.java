@@ -8,6 +8,7 @@ import cn.com.laning.shengimage.exception.ThrowUtils;
 import cn.com.laning.shengimage.model.dto.album.AlbumAddRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumEditRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumMovePictureRequest;
+import cn.com.laning.shengimage.model.dto.album.AlbumPublishRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumQueryRequest;
 import cn.com.laning.shengimage.model.entity.Album;
 import cn.com.laning.shengimage.model.entity.User;
@@ -174,6 +175,25 @@ public class AlbumController {
                 || albumEditRequest.getId() <= 0, ErrorCode.PARAMS_ERROR, "相册 id 不能为空");
         User loginUser = userService.getLoginUser(request);
         albumService.editAlbum(albumEditRequest, loginUser);
+        return ResultUtils.success(true);
+    }
+
+    /**
+     * 发布 / 取消发布相册到广场
+     *
+     * 请求体：{"id": 123, "isPublic": 1}   ← 发布到广场（所有人可见）
+     *        {"id": 123, "isPublic": 0}   ← 取消发布（收回私有）
+     *
+     * 为什么和 /edit 分开？因为"发布"是业务动作 —— 4b 步会在这里插入敏感内容审查，
+     * 4c 步会要求用户确认。如果只是改字段，这些流程没地方挂。
+     */
+    @PostMapping("/publish")
+    public BaseResponse<Boolean> publishAlbum(@RequestBody AlbumPublishRequest albumPublishRequest,
+                                              HttpServletRequest request) {
+        ThrowUtils.throwIf(albumPublishRequest == null || albumPublishRequest.getId() == null
+                || albumPublishRequest.getId() <= 0, ErrorCode.PARAMS_ERROR, "相册 id 不能为空");
+        User loginUser = userService.getLoginUser(request);
+        albumService.publishAlbum(albumPublishRequest, loginUser);
         return ResultUtils.success(true);
     }
 }

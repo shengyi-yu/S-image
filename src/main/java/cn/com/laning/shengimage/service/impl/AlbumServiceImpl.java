@@ -8,18 +8,22 @@ import cn.com.laning.shengimage.mapper.PictureMapper;
 import cn.com.laning.shengimage.model.dto.album.AlbumAddRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumEditRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumMovePictureRequest;
+import cn.com.laning.shengimage.model.dto.album.AlbumPublishRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumQueryRequest;
 import cn.com.laning.shengimage.model.entity.Album;
 import cn.com.laning.shengimage.model.entity.Picture;
 import cn.com.laning.shengimage.model.entity.User;
+import cn.com.laning.shengimage.model.vo.AlbumVO;
 import cn.com.laning.shengimage.service.AlbumService;
 import cn.com.laning.shengimage.service.PictureAiService;
 import cn.com.laning.shengimage.service.PictureService;
 import cn.com.laning.shengimage.service.UserService;
+import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.util.ObjUtil;
 import cn.hutool.core.util.StrUtil;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
@@ -27,8 +31,12 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.annotation.Resource;
+import javax.servlet.http.HttpServletRequest;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * 针对表【album(相册)】的数据库操作 Service 实现
@@ -161,7 +169,96 @@ public class AlbumServiceImpl extends ServiceImpl<AlbumMapper, Album>
 
         boolean result = this.updateById(update);
         ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "相册编辑失败");
-//        throw new UnsupportedOperationException("editAlbum 还没实现");
+    }
+
+    /**
+     * 发布 / 取消发布相册到广场
+     * （详见 AlbumService.publishAlbum 的 Javadoc）
+     */
+    @Override
+    public void publishAlbum(AlbumPublishRequest albumPublishRequest, User loginUser) {
+        // TODO(你填)：四小段
+        //
+        // ① 查数据
+        //    Album album = this.getById(albumPublishRequest.getId());
+        //    查不到 -> throw NOT_FOUND_ERROR "相册不存在"
+        Album album = this.getById(albumPublishRequest.getId());
+        if(album == null) throw new BusinessException(ErrorCode.NOT_FOUND_ERROR, "相册不存在");
+        // ② 越权校验
+        //    this.checkAlbumAuth(loginUser, album);
+        this.checkAlbumAuth(loginUser, album);
+        // ③ 校验 isPublic 值合法（必须是 0 或 1，其它值报 PARAMS_ERROR "发布状态不合法"）
+        //    Integer targetStatus = albumPublishRequest.getIsPublic();
+        //    提示：targetStatus 可能是 null，要先判空
+        Integer targetStatus = albumPublishRequest.getIsPublic();
+        if(targetStatus == null){
+            throw new BusinessException(ErrorCode.PARAMS_ERROR , "请求参数错误");
+        }
+        if(targetStatus != 1 && targetStatus != 0 ){
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "请求参数错误");
+        }
+        // ④ ★ 这里是 4b 步敏感审查的挂载点（现在先留注释占位）
+        //    4b 会加：检查相册里所有图的 sensitiveStatus，有疑似就抛异常或返回给前端确认
+
+        // ⑤ 更新
+        //    Album update = new Album();
+        //    update.setId(album.getId());
+        //    update.setIsPublic(targetStatus);
+        //    update.setEditTime(new Date());
+        //    boolean result = this.updateById(update);
+        //    ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "发布状态更新失败");
+        Album update = new Album();
+        update.setId(album.getId());
+        update.setIsPublic(targetStatus);
+        update.setEditTime(new Date());
+        boolean result = this.updateById(update);
+        ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "发布状态更新失败");
+
+//        throw new UnsupportedOperationException("publishAlbum 还没实现");
+    }
+
+    /**
+     * 实体转 VO（填充创建者信息）
+     *
+     * 这个是转换逻辑，和 SpaceServiceImpl.getSpaceVO 是同一个套路，我写好了不用你写。
+     */
+    @Override
+    public AlbumVO getAlbumVO(Album album, HttpServletRequest request) {
+        AlbumVO albumVO = AlbumVO.objToVo(album);
+        Long userId = album.getUserId();
+        if (userId != null && userId > 0) {
+            User user = userService.getById(userId);
+            albumVO.setUser(userService.getUserVO(user));
+        }
+        return albumVO;
+    }
+
+    /**
+     * 分页实体转 VO（批量查创建者，避免"每条记录查一次用户"的 N+1 问题）
+     */
+    @Override
+    public Page<AlbumVO> getAlbumVOPage(Page<Album> albumPage, HttpServletRequest request) {
+        List<Album> albumList = albumPage.getRecords();
+        Page<AlbumVO> albumVOPage = new Page<>(albumPage.getCurrent(), albumPage.getSize(), albumPage.getTotal());
+        if (CollUtil.isEmpty(albumList)) {
+            return albumVOPage;
+        }
+        // 1. 一次性查出这批相册的所有创建者（只发一条 SQL）
+        Set<Long> userIdSet = albumList.stream().map(Album::getUserId).collect(Collectors.toSet());
+        Map<Long, List<User>> userIdUserListMap = userService.listByIds(userIdSet).stream()
+                .collect(Collectors.groupingBy(User::getId));
+        // 2. 逐条填充
+        List<AlbumVO> albumVOList = albumList.stream().map(AlbumVO::objToVo).collect(Collectors.toList());
+        albumVOList.forEach(albumVO -> {
+            Long userId = albumVO.getUserId();
+            User user = null;
+            if (userIdUserListMap.containsKey(userId)) {
+                user = userIdUserListMap.get(userId).get(0);
+            }
+            albumVO.setUser(userService.getUserVO(user));
+        });
+        albumVOPage.setRecords(albumVOList);
+        return albumVOPage;
     }
 
     /**
