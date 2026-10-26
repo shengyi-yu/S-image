@@ -13,6 +13,7 @@ from config.settings import get_settings
 from services.agents.chat_agent import ChatAgent
 from services.agents.search_agent import SearchAgent
 from services.agents.image_agent import ImageRecognitionAgent
+from pydantic import SecretStr
 
 
 # ========== 全局工具定义 ==========
@@ -72,7 +73,7 @@ class RouterAgent:
 
         self.llm = ChatOpenAI(
             model=self.settings.deepseek_model,
-            api_key=self.settings.deepseek_api_key,
+            api_key=SecretStr(self.settings.deepseek_api_key),
             base_url=self.settings.deepseek_base_url
         )
 
@@ -91,7 +92,7 @@ class RouterAgent:
             system_prompt=self.system_prompt,
             checkpointer=InMemorySaver(),
         )
-        
+
 
     async def route(self, message: str, thread_id: str = "default") -> str:
         """
