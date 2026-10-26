@@ -65,6 +65,24 @@ public class Picture {
     private String aiDescription;
 
     /**
+     * 敏感检测结果（冗余字段：最新一次分析的副本，真相在 picture_ai_analysis 表）
+     *
+     * 0-未检测 1-正常 2-疑似敏感 3-确认敏感
+     * 为什么要冗余？发布审查要"秒查"（毫秒级），不能每次都 join 日志表。
+     */
+    private Integer sensitiveStatus;
+
+    /**
+     * 敏感标签(JSON)：["身份证","人脸"]（冗余字段）
+     */
+    private String sensitiveTags;
+
+    /**
+     * 上次敏感分析时间（冗余字段，用于判断"要不要重跑"）
+     */
+    private Date sensitiveCheckTime;
+
+    /**
      * 图片体积
      */
     private Long picSize;
