@@ -56,6 +56,9 @@ class AnalyzeData(BaseModel):
     objects: List[str]
     style: str
     scene: str
+    # 4b 新增：敏感分析（供 Java 端发布审查用）
+    sensitiveTags: List[str] = []
+    riskLevel: str = "low"
 
 
 class AnalyzeResponse(BaseModel):
@@ -111,7 +114,9 @@ async def analyze(request: AnalyzeRequest):
                 tags=result.tags,
                 objects=result.objects,
                 style=result.style,
-                scene=result.scene
+                scene=result.scene,
+                sensitiveTags=result.sensitiveTags,
+                riskLevel=result.riskLevel,
             )
         )
     except Exception as e:

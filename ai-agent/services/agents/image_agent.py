@@ -18,6 +18,9 @@ class ImageAnalysisResult(BaseModel):
     objects: List[str] = Field(description="识别到的物体")
     style: str = Field(description="图片风格")
     scene: str = Field(description="场景描述")
+    # 4b 新增：敏感分析（给发布审查用）
+    sensitiveTags: List[str] = Field(default_factory=list, description="敏感标签：身份证/人脸/车牌等")
+    riskLevel: str = Field(default="low", description="风险等级：low/medium/high")
 
 
 class ImageRecognitionAgent:
@@ -43,8 +46,19 @@ class ImageRecognitionAgent:
     "tags": ["标签1", "标签2"],
     "objects": ["物体1", "物体2"],
     "style": "图片风格",
-    "scene": "场景描述"
+    "scene": "场景描述",
+    "sensitiveTags": ["敏感标签1"],
+    "riskLevel": "low"
 }
+
+【敏感内容识别】（用于内容安全审查）：
+- 检测图片中是否包含：身份证、护照、银行卡、人脸、车牌、手机号、邮箱、家庭住址、
+  隐私部位、暴力血腥、政治敏感元素
+- sensitiveTags 列出命中的敏感项；如果没有命中就返回空数组 []
+- riskLevel 评级：
+    low    = 无任何敏感内容
+    medium = 人脸、车牌、手机号等个人信息
+    high   = 身份证、银行卡、护照、隐私等高风险
 只返回JSON，不要返回其他内容。"""
 
     def analyze_image_sync(self, image_url: str, question: str = None) -> ImageAnalysisResult:
@@ -92,7 +106,9 @@ class ImageRecognitionAgent:
                 tags=["解析失败"],
                 objects=[],
                 style="未知",
-                scene="未知"
+                scene="未知",
+                sensitiveTags=[],
+                riskLevel="low",
             )
 
     async def analyze_image(self, image_url: str, question: str = None) -> ImageAnalysisResult:
