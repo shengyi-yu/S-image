@@ -6,12 +6,14 @@ import cn.com.laning.shengimage.common.ResultUtils;
 import cn.com.laning.shengimage.exception.ErrorCode;
 import cn.com.laning.shengimage.exception.ThrowUtils;
 import cn.com.laning.shengimage.model.dto.album.AlbumAddRequest;
+import cn.com.laning.shengimage.model.dto.album.AlbumConfirmPublishRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumEditRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumMovePictureRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumPublishRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumQueryRequest;
 import cn.com.laning.shengimage.model.entity.Album;
 import cn.com.laning.shengimage.model.entity.User;
+import cn.com.laning.shengimage.model.vo.PublishCheckResultVO;
 import cn.com.laning.shengimage.service.AlbumService;
 import cn.com.laning.shengimage.service.UserService;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -188,12 +190,30 @@ public class AlbumController {
      * 4c 步会要求用户确认。如果只是改字段，这些流程没地方挂。
      */
     @PostMapping("/publish")
-    public BaseResponse<Boolean> publishAlbum(@RequestBody AlbumPublishRequest albumPublishRequest,
-                                              HttpServletRequest request) {
+    public BaseResponse<PublishCheckResultVO> publishAlbum(@RequestBody AlbumPublishRequest albumPublishRequest,
+                                                           HttpServletRequest request) {
         ThrowUtils.throwIf(albumPublishRequest == null || albumPublishRequest.getId() == null
                 || albumPublishRequest.getId() <= 0, ErrorCode.PARAMS_ERROR, "相册 id 不能为空");
         User loginUser = userService.getLoginUser(request);
-        albumService.publishAlbum(albumPublishRequest, loginUser);
+        // 4c：返回审查结果，三种结局见 PublishCheckResultVO 注释
+        // （published=true 已发布 / needConfirm=true 要弹窗 / high 抛异常）
+        PublishCheckResultVO result = albumService.publishAlbum(albumPublishRequest, loginUser);
+        return ResultUtils.success(result);
+    }
+
+    /**
+     * 确认发布（4c 二次接口）
+     *
+     * 场景：/publish 返回 needConfirm=true 后，前端弹窗 → 用户点"确认发布" → 调这里
+     * 请求体：{"id": 相册id}
+     */
+    @PostMapping("/publish/confirm")
+    public BaseResponse<Boolean> confirmPublish(@RequestBody AlbumConfirmPublishRequest albumConfirmPublishRequest,
+                                                HttpServletRequest request) {
+        ThrowUtils.throwIf(albumConfirmPublishRequest == null || albumConfirmPublishRequest.getId() == null
+                || albumConfirmPublishRequest.getId() <= 0, ErrorCode.PARAMS_ERROR, "相册 id 不能为空");
+        User loginUser = userService.getLoginUser(request);
+        albumService.confirmPublish(albumConfirmPublishRequest, loginUser);
         return ResultUtils.success(true);
     }
 }

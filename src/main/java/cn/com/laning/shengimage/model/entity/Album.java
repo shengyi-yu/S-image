@@ -60,6 +60,16 @@ public class Album implements Serializable {
     private Long userId;
 
     /**
+     * 发布确认人 id（4c 敏感审查留痕：谁确认发布了这个相册）
+     */
+    private Long publishConfirmedBy;
+
+    /**
+     * 发布确认时间（留痕，审计追溯用："用户自己确认过的"）
+     */
+    private Date publishConfirmedAt;
+
+    /**
      * 创建时间
      */
     private Date createTime;

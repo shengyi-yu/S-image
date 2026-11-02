@@ -92,6 +92,8 @@ public class PictureAiService {
             update.setSensitiveStatus(sensitiveStatus);
             update.setSensitiveTags(sensitiveTags == null ? null : JSONUtil.toJsonStr(sensitiveTags));
             update.setSensitiveCheckTime(new Date());
+            // 4c：riskLevel 也冗余（发布审查三档判定要秒查，决策点 1）
+            update.setRiskLevel(result.getRiskLevel());
 
             boolean updated = pictureMapper.updateById(update) > 0;
             if (!updated) {

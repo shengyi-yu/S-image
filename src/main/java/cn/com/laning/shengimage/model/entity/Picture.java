@@ -83,6 +83,13 @@ public class Picture {
     private Date sensitiveCheckTime;
 
     /**
+     * AI 风险等级（low / medium / high），冗余存当前（决策 5）
+     *
+     * 4c 发布审查用它做三档判定；真相在 picture_ai_analysis.result 的 JSON 里
+     */
+    private String riskLevel;
+
+    /**
      * 图片体积
      */
     private Long picSize;

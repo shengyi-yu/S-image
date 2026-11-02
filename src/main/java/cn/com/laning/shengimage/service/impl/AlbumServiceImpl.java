@@ -4,16 +4,20 @@ import cn.com.laning.shengimage.exception.BusinessException;
 import cn.com.laning.shengimage.exception.ErrorCode;
 import cn.com.laning.shengimage.exception.ThrowUtils;
 import cn.com.laning.shengimage.mapper.AlbumMapper;
+import cn.com.laning.shengimage.mapper.PictureAiAnalysisMapper;
 import cn.com.laning.shengimage.mapper.PictureMapper;
 import cn.com.laning.shengimage.model.dto.album.AlbumAddRequest;
+import cn.com.laning.shengimage.model.dto.album.AlbumConfirmPublishRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumEditRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumMovePictureRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumPublishRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumQueryRequest;
 import cn.com.laning.shengimage.model.entity.Album;
 import cn.com.laning.shengimage.model.entity.Picture;
+import cn.com.laning.shengimage.model.entity.PictureAiAnalysis;
 import cn.com.laning.shengimage.model.entity.User;
 import cn.com.laning.shengimage.model.vo.AlbumVO;
+import cn.com.laning.shengimage.model.vo.PublishCheckResultVO;
 import cn.com.laning.shengimage.service.AlbumService;
 import cn.com.laning.shengimage.service.PictureAiService;
 import cn.com.laning.shengimage.service.PictureService;
@@ -21,6 +25,9 @@ import cn.com.laning.shengimage.service.UserService;
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.util.ObjUtil;
 import cn.hutool.core.util.StrUtil;
+import cn.hutool.json.JSON;
+import cn.hutool.json.JSONUtil;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -32,10 +39,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.annotation.Resource;
 import javax.servlet.http.HttpServletRequest;
-import java.util.Date;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
+import java.util.*;
 import java.util.stream.Collectors;
 
 /**
@@ -55,6 +59,12 @@ public class AlbumServiceImpl extends ServiceImpl<AlbumMapper, Album>
 
     @Resource
     private PictureMapper pictureMapper;
+
+    @Resource
+    private PictureAiAnalysisMapper pictureAiAnalysisMapper;
+
+    @Resource
+    private PictureAiService pictureAiService;
     @Resource
     private PictureService pictureService;
 
@@ -176,7 +186,7 @@ public class AlbumServiceImpl extends ServiceImpl<AlbumMapper, Album>
      * （详见 AlbumService.publishAlbum 的 Javadoc）
      */
     @Override
-    public void publishAlbum(AlbumPublishRequest albumPublishRequest, User loginUser) {
+    public PublishCheckResultVO publishAlbum(AlbumPublishRequest albumPublishRequest, User loginUser) {
         // TODO(你填)：四小段
         //
         // ① 查数据
@@ -197,8 +207,16 @@ public class AlbumServiceImpl extends ServiceImpl<AlbumMapper, Album>
         if(targetStatus != 1 && targetStatus != 0 ){
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "请求参数错误");
         }
-        // ④ ★ 这里是 4b 步敏感审查的挂载点（现在先留注释占位）
-        //    4b 会加：检查相册里所有图的 sensitiveStatus，有疑似就抛异常或返回给前端确认
+        // ④ ★ 敏感审查（4c 核心）：只有"发布"才审查，取消发布不审查
+        //    判定逻辑在下面的 checkSensitiveBeforePublish（4 段菜谱在它头上，这段是你写的）
+        PublishCheckResultVO checkResult = null;
+        if (Integer.valueOf(1).equals(targetStatus)) {
+            checkResult = checkSensitiveBeforePublish(album);
+            if (checkResult != null && checkResult.isNeedConfirm()) {
+                // medium：这一步不发布！把敏感信息带回去给前端弹窗 → /album/publish/confirm
+                return checkResult;
+            }
+        }
 
         // ⑤ 更新
         //    Album update = new Album();
@@ -214,7 +232,135 @@ public class AlbumServiceImpl extends ServiceImpl<AlbumMapper, Album>
         boolean result = this.updateById(update);
         ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "发布状态更新失败");
 
-//        throw new UnsupportedOperationException("publishAlbum 还没实现");
+        // 走到这里 = 审查通过并已生效（取消发布也返回这个，published 表示目标状态已生效）
+        PublishCheckResultVO done = new PublishCheckResultVO();
+        done.setPublished(true);
+        done.setNeedConfirm(false);
+        return done;
+    }
+
+
+    private PublishCheckResultVO checkSensitiveBeforePublish(Album album) {
+        // ===== 段① 查出相册的所有图（@TableLogic 自动过滤 isDelete，不用手动加条件）=====
+        List<Picture> pictureList = pictureService.lambdaQuery()
+                .eq(Picture::getAlbumId, album.getId())
+                .list();
+
+        // 空相册没风险，直接放行
+        if (CollUtil.isEmpty(pictureList)) {
+            return null;
+        }
+
+        // ===== 段②-a：挑出"没出结果"的图（0=未检测，包含失败停在 0 的；null 防御历史数据）=====
+        List<Picture> pendingList = new ArrayList<>();
+        for (Picture p : pictureList) {
+            Integer st = p.getSensitiveStatus();
+            if (st == null || st == 0) {
+                pendingList.add(p);
+            }
+        }
+
+        // ===== 段②-b：一次 IN 查询拿全部日志，Java 分组：最新状态 + 失败次数一起到手 =====
+        if (!pendingList.isEmpty()) {
+            List<Long> pendingPicIds = pendingList.stream()
+                    .map(Picture::getId).collect(Collectors.toList());
+            List<PictureAiAnalysis> logs = pictureAiAnalysisMapper.selectList(
+                    new LambdaQueryWrapper<PictureAiAnalysis>()
+                            .in(PictureAiAnalysis::getPictureId, pendingPicIds)
+                            .orderByDesc(PictureAiAnalysis::getId));
+
+            Map<Long, PictureAiAnalysis> latestMap = new HashMap<>();  // 每图最新一条
+            Map<Long, Integer> failCountMap = new HashMap<>();         // 每图失败次数（失败预算用）
+            for (PictureAiAnalysis log : logs) {
+                latestMap.putIfAbsent(log.getPictureId(), log);        // 全局倒序 → 首个即最新
+                if (log.getStatus() != null && log.getStatus() == 3) {
+                    failCountMap.merge(log.getPictureId(), 1, Integer::sum);
+                }
+            }
+
+            // 分桶要穷尽（else 兜底）：在跑 → 等；其它（没日志/失败/漏网）→ 重测
+            List<Picture> failedPics = new ArrayList<>();
+            int pendingCount = 0;
+            int maxFail = 0;
+            for (Picture p : pendingList) {
+                PictureAiAnalysis latest = latestMap.get(p.getId());
+                if (latest != null && latest.getStatus() != null && latest.getStatus() == 1) {
+                    pendingCount++;                       // 检测中：什么都不做
+                } else {
+                    failedPics.add(p);                    // 检测失败：等下推一把
+                    Integer fc = failCountMap.get(p.getId());
+                    if (fc != null && fc > maxFail) {
+                        maxFail = fc;
+                    }
+                }
+            }
+
+            // ★ 先推一把：失败的自动重新分析（@Async 立即返回，异常内部兜底）
+            for (Picture fp : failedPics) {
+                pictureAiService.fillAiInfo(fp);
+            }
+
+            // ★ 再报错：两桶的不同命运写进文案（throw 之后发布中断，用户稍后重试）
+            throw new BusinessException(ErrorCode.OPERATION_ERROR, String.format(
+                    "还有 %d 张检测中、%d 张检测失败%s，稍后请重新发布",
+                    pendingCount, failedPics.size(),
+                    maxFail > 0 ? "（最多已失败 " + maxFail + " 次，已自动发起重新检测）"
+                            : "（已自动发起重新检测）"));
+        }
+
+        // ===== 段③：三档聚合判定（真值表：high 一票否决 > medium 要确认 > 全 low 放行）=====
+        Set<String> mediumTagSet = new HashSet<>();       // medium 图的敏感标签，合并去重
+        for (Picture p : pictureList) {
+            String risk = p.getRiskLevel();
+            // 防御：4c 之前分析的老图 riskLevel 是空的，用 sensitiveStatus 兜底（2=疑似 → 当 medium）
+            if (StrUtil.isBlank(risk)) {
+                risk = (p.getSensitiveStatus() != null && p.getSensitiveStatus() == 2) ? "medium" : "low";
+            }
+            // high 必须先判且直接拒（法务红线，不给确认机会）
+            if ("high".equalsIgnoreCase(risk)) {
+                throw new BusinessException(ErrorCode.FORBIDDEN_ERROR, "内容涉及敏感信息，不允许发布");
+            }
+            if ("medium".equalsIgnoreCase(risk)) {
+                // 解析这张图的敏感标签 JSON（如 "["人脸","车牌"]"），进集合自动去重
+                if (StrUtil.isNotBlank(p.getSensitiveTags())) {
+                    List<String> tags = JSONUtil.toList(
+                            JSONUtil.parseArray(p.getSensitiveTags()), String.class);
+                    mediumTagSet.addAll(tags);
+                }
+            }
+        }
+
+        if (mediumTagSet.isEmpty()) {
+            return null;                                  // 全 low → 放行
+        }
+
+        // ===== 段④：构造"需要确认"的结果 =====
+        PublishCheckResultVO result = new PublishCheckResultVO();
+        result.setNeedConfirm(true);
+        result.setRiskLevel("medium");
+        result.setSensitiveTags(new ArrayList<>(mediumTagSet));
+        return result;
+    }
+
+    @Override
+    public void confirmPublish(AlbumConfirmPublishRequest albumConfirmPublishRequest, User loginUser) {
+        // ① 查数据 + 越权
+        Album album = this.getById(albumConfirmPublishRequest.getId());
+        ThrowUtils.throwIf(album == null, ErrorCode.NOT_FOUND_ERROR, "相册不存在");
+        this.checkAlbumAuth(loginUser, album);
+
+        // ② ★ 留痕 + 发布：写在【同一条 update】里（思考题答案）
+        //    为什么一次而不是两次：它们是同一个业务动作（"经确认的发布"）的两个面，
+        //    分两条写会短暂出现"已发布但没留痕"的中间态 —— 审计就漏了；
+        //    单条 UPDATE 原子，要么都生效要么都不生效
+        Album update = new Album();
+        update.setId(album.getId());
+        update.setIsPublic(1);
+        update.setEditTime(new Date());
+        update.setPublishConfirmedBy(loginUser.getId());
+        update.setPublishConfirmedAt(new Date());
+        boolean updated = this.updateById(update);
+        ThrowUtils.throwIf(!updated, ErrorCode.OPERATION_ERROR, "确认发布失败");
     }
 
     /**
@@ -308,7 +454,6 @@ public class AlbumServiceImpl extends ServiceImpl<AlbumMapper, Album>
     }
 
     /**
-     * 校验用户对相册是否有操作权限
      */
     @Override
     public void checkAlbumAuth(User loginUser, Album album) {

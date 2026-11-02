@@ -1,6 +1,7 @@
 package cn.com.laning.shengimage.service;
 
 import cn.com.laning.shengimage.model.dto.album.AlbumAddRequest;
+import cn.com.laning.shengimage.model.dto.album.AlbumConfirmPublishRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumEditRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumMovePictureRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumPublishRequest;
@@ -8,6 +9,7 @@ import cn.com.laning.shengimage.model.dto.album.AlbumQueryRequest;
 import cn.com.laning.shengimage.model.entity.Album;
 import cn.com.laning.shengimage.model.entity.User;
 import cn.com.laning.shengimage.model.vo.AlbumVO;
+import cn.com.laning.shengimage.model.vo.PublishCheckResultVO;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.IService;
@@ -47,12 +49,29 @@ public interface AlbumService extends IService<Album> {
      * 发布 / 取消发布相册到广场
      *
      * 单独一个方法而不是复用 editAlbum，因为"发布"是业务动作不是改字段 ——
-     * 4b 步会在这里插入敏感内容审查，4c 步会要求用户确认。
+     * 4c 在这里插入敏感内容审查，疑似敏感（medium）要用户确认。
+     *
+     * 4c 变更：返回值从 void 改为审查结果，三种结局看 PublishCheckResultVO 的注释：
+     * published=true 已发布 / needConfirm=true 要前端弹窗 / high 和检测未完成直接抛异常。
+     * 注意：取消发布（isPublic=0）不做审查，自己撤下自己的东西不需要审查。
      *
      * @param albumPublishRequest 发布请求（id + 目标状态 isPublic 0/1）
      * @param loginUser           当前登录用户
+     * @return 发布审查结果
      */
-    void publishAlbum(AlbumPublishRequest albumPublishRequest, User loginUser);
+    PublishCheckResultVO publishAlbum(AlbumPublishRequest albumPublishRequest, User loginUser);
+
+    /**
+     * 确认发布（4c 二次接口 /album/publish/confirm）
+     *
+     * 场景：publishAlbum 检测到 medium 返回 needConfirm=true，前端弹窗后用户坚持发布，
+     * 走这里做两件事：① 留痕（publishConfirmedBy/At）② 真正发布（isPublic=1）。
+     * high 风险的图根本不允许走到这一步（法务红线）。
+     *
+     * @param albumConfirmPublishRequest 确认请求（相册 id）
+     * @param loginUser                  当前登录用户
+     */
+    void confirmPublish(AlbumConfirmPublishRequest albumConfirmPublishRequest, User loginUser);
 
     /**
      * 实体转 VO（填充创建者信息）
