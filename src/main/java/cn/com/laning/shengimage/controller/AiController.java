@@ -46,8 +46,9 @@ public class AiController {
                 ErrorCode.PARAMS_ERROR, "消息不能为空");
         // 确保登录用户存在（@AuthCheck 已要求登录）
         User loginUser = userService.getLoginUser(httpServletRequest);
-        // 调用 Python 端 AI 服务
-        String reply = aiAgentClient.chat(request.getMessage(), request.getThreadId());
+        // 身份从 session 注入，不信任前端（IDOR 修复）：threadId = 登录用户 id
+        String threadId = String.valueOf(loginUser.getId());
+        String reply = aiAgentClient.chat(request.getMessage(), threadId, loginUser.getId());
         ThrowUtils.throwIf(reply == null, ErrorCode.SYSTEM_ERROR, "AI 服务暂时不可用，请稍后重试");
         return ResultUtils.success(reply);
     }

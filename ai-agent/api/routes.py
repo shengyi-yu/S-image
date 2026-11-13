@@ -2,8 +2,7 @@
 API 路由
 """
 from fastapi import APIRouter
-from pydantic import BaseModel
-from typing import Optional, List
+from api.schemas import ChatRequest, ChatResponse, AnalyzeRequest, AnalyzeData, AnalyzeResponse
 from services.agents.router import RouterAgent
 from services.agents.image_agent import ImageRecognitionAgent
 
@@ -31,40 +30,7 @@ def get_image_agent() -> ImageRecognitionAgent:
 
 
 # ========== 请求/响应模型 ==========
-
-class ChatRequest(BaseModel):
-    message: str
-    thread_id: Optional[str] = "default"
-
-
-class ChatResponse(BaseModel):
-    code: int = 0
-    message: str = "success"
-    data: Optional[str] = None
-
-
-class AnalyzeRequest(BaseModel):
-    """图片分析请求（供 Java 端调用）"""
-    image_url: str
-    question: Optional[str] = None
-
-
-class AnalyzeData(BaseModel):
-    """图片分析结果"""
-    description: str
-    tags: List[str]
-    objects: List[str]
-    style: str
-    scene: str
-    # 4b 新增：敏感分析（供 Java 端发布审查用）
-    sensitiveTags: List[str] = []
-    riskLevel: str = "low"
-
-
-class AnalyzeResponse(BaseModel):
-    code: int = 0
-    message: str = "success"
-    data: Optional[AnalyzeData] = None
+# 已拆到 api/schemas.py（≈ Java 的 dto/vo 包）：数据结构和 HTTP 层分离
 
 
 # ========== 路由 ==========
@@ -85,7 +51,8 @@ async def chat(request: ChatRequest):
     router = get_router()
     response = await router.route(
         message=request.message,
-        thread_id=request.thread_id
+        thread_id=request.thread_id,
+        user_id=request.user_id
     )
     return ChatResponse(
         code=0,

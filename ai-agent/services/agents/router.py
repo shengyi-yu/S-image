@@ -94,13 +94,14 @@ class RouterAgent:
         )
 
 
-    async def route(self, message: str, thread_id: str = "default") -> str:
+    async def route(self, message: str, thread_id: str = "default", user_id: int = None) -> str:
         """
         处理用户请求
 
         Args:
             message: 用户消息
             thread_id: 会话ID（用于区分不同用户的对话）
+            user_id: 登录用户 id（Java 服务端注入；台阶 2 的 find_picture 工具用它做越权隔离）
 
         Returns:
             回复内容

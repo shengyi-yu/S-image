@@ -47,7 +47,7 @@ import java.util.stream.Collectors;
  *
  * 读代码顺序提示：Controller 收请求 -> 这个类写业务 -> ServiceImpl 自带的 save/getById 操作数据库。
  *
- * 本文件里有 3 处 TODO 等着你填，搜索 "TODO(你填" 就能定位。
+ * 未完成 1 处：validAlbum 的相册名称校验（搜 "TODO(2/3"）。其余历史 TODO 已完成并清理。
  */
 @Service
 @Slf4j
@@ -101,22 +101,7 @@ public class AlbumServiceImpl extends ServiceImpl<AlbumMapper, Album>
         // 4. userId 从登录态取，绝不用前端传的值 —— 这是防越权的第一道关
         album.setUserId(loginUser.getId());
 
-        // =====================================================================
-        // TODO(你填 1/3)：同一用户下相册名不能重复
-        //
-        // 要求：如果该用户已经有同名相册，抛
-        //       new BusinessException(ErrorCode.OPERATION_ERROR, "相册名已存在")
-        //
-        // 提示（MyBatis-Plus 的 lambdaQuery，一行就能查"是否存在"）：
-        //   boolean exists = this.lambdaQuery()
-        //           .eq(Album::getUserId, album.getUserId())
-        //           .eq(Album::getAlbumName, album.getAlbumName())
-        //           .exists();
-        //   ThrowUtils.throwIf(exists, ErrorCode.OPERATION_ERROR, "相册名已存在");
-        //
-        // 想一下：为什么条件里必须带 userId？
-        //   因为不同用户当然可以都有叫"旅行"的相册，只有"同一个人名下"才要求唯一。
-        // =====================================================================
+        // 同名检查：同一用户下相册名不能重复（不同用户可以重名，所以条件必须带 userId）
         boolean  exists =  this.lambdaQuery()
                 .eq(Album::getUserId, album.getUserId())
                 .eq(Album::getAlbumName, album.getAlbumName())
@@ -136,47 +121,25 @@ public class AlbumServiceImpl extends ServiceImpl<AlbumMapper, Album>
      */
     @Override
     public void editAlbum(AlbumEditRequest albumEditRequest, User loginUser) {
-        // TODO(你填)：四小段，按请求流程顺序写
-        //
-        // ① 查数据（事务外查，事务里只做"改"）
-        //    Album oldAlbum = this.getById(albumEditRequest.getId());
-        //    查不到 -> throw NOT_FOUND_ERROR "相册不存在"
+        // ① 查数据
         Album oldalbum = this.getById(albumEditRequest.getId());
         if(oldalbum == null){
             throw new BusinessException(ErrorCode.NOT_FOUND_ERROR, "相册不存在");
         }
         // ② 越权校验
-        //    this.checkAlbumAuth(loginUser, oldAlbum);   ← 复用你写过的
         this.checkAlbumAuth(loginUser, oldalbum);
-        // ③ 组装要改的字段（增量：只把非 null 的塞进去）
-        //    Album update = new Album();
-        //    update.setId(albumEditRequest.getId());
-        //    if (albumEditRequest.getAlbumName() != null) update.setAlbumName(albumEditRequest.getAlbumName());
-        //    if (albumEditRequest.getIntroduction() != null) update.setIntroduction(...);
-        //    if (albumEditRequest.getIsPublic() != null) update.setIsPublic(...);
-        //    update.setEditTime(new Date());
-        //
-        //    ★ 关键：先调 this.validAlbum(update, false) 校验，再更新。
-        //      add=false 允许 albumName 为 null（表示不改名），但传了就必须合法（trim 非空、≤30）
-        //      ← 这就是 validAlbum 那个 add 参数存在的意义，第 1 步埋的伏笔现在兑现
+        // ③ 增量组装：只把非 null 的字段塞进 update（null = 这个字段不改）
         Album update = new Album();
         update.setId(albumEditRequest.getId());
         if(albumEditRequest.getAlbumName() != null) update.setAlbumName(albumEditRequest.getAlbumName());
         if(albumEditRequest.getIntroduction() != null) update.setIntroduction(albumEditRequest.getIntroduction());
         if(albumEditRequest.getIsPublic() != null) update.setIsPublic(albumEditRequest.getIsPublic());
         update.setEditTime(new Date());
+        // 先校验再更新（validAlbum 的 add=false：不改名时允许 null，改名就必须合法）
         this.validAlbum(update, false);
 
-        // ④ 更新
-        //    boolean result = this.updateById(update);
-        //    ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "编辑相册失败");
-        //
-        //    ⚠️⚠️ 这里用 updateById 是【对的】！
-        //      和 movePictureToAlbum 里"必须用 LambdaUpdateWrapper"正好相反：
-        //        · 移出相册：需要把 albumId 【写成 null】→ updateById 做不到（跳过 null）
-        //        · 编辑相册：null 表示【这个字段不改】→ updateById 跳过 null 正是想要的
-        //      同一个机制，两种意图，选错就静默失败。
-
+        // ④ 更新。这里 updateById 是对的："null = 不改" 正是 updateById 跳 null 的语义
+        //   （对比 movePictureToAlbum：那里要把 albumId 写成 null，必须用 LambdaUpdateWrapper）
         boolean result = this.updateById(update);
         ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "相册编辑失败");
     }
@@ -187,19 +150,12 @@ public class AlbumServiceImpl extends ServiceImpl<AlbumMapper, Album>
      */
     @Override
     public PublishCheckResultVO publishAlbum(AlbumPublishRequest albumPublishRequest, User loginUser) {
-        // TODO(你填)：四小段
-        //
         // ① 查数据
-        //    Album album = this.getById(albumPublishRequest.getId());
-        //    查不到 -> throw NOT_FOUND_ERROR "相册不存在"
         Album album = this.getById(albumPublishRequest.getId());
         if(album == null) throw new BusinessException(ErrorCode.NOT_FOUND_ERROR, "相册不存在");
         // ② 越权校验
-        //    this.checkAlbumAuth(loginUser, album);
         this.checkAlbumAuth(loginUser, album);
-        // ③ 校验 isPublic 值合法（必须是 0 或 1，其它值报 PARAMS_ERROR "发布状态不合法"）
-        //    Integer targetStatus = albumPublishRequest.getIsPublic();
-        //    提示：targetStatus 可能是 null，要先判空
+        // ③ 校验 isPublic 值合法（必须 0 或 1；先判空）
         Integer targetStatus = albumPublishRequest.getIsPublic();
         if(targetStatus == null){
             throw new BusinessException(ErrorCode.PARAMS_ERROR , "请求参数错误");
@@ -218,13 +174,7 @@ public class AlbumServiceImpl extends ServiceImpl<AlbumMapper, Album>
             }
         }
 
-        // ⑤ 更新
-        //    Album update = new Album();
-        //    update.setId(album.getId());
-        //    update.setIsPublic(targetStatus);
-        //    update.setEditTime(new Date());
-        //    boolean result = this.updateById(update);
-        //    ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "发布状态更新失败");
+        // ⑤ 更新发布状态
         Album update = new Album();
         update.setId(album.getId());
         update.setIsPublic(targetStatus);
@@ -432,28 +382,19 @@ public class AlbumServiceImpl extends ServiceImpl<AlbumMapper, Album>
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "简介过长");
         }
 
-        // =====================================================================
-        // TODO(你填 2/3)：相册名校验
-        //
-        // 要求（对照 SpaceServiceImpl.validAlbum 的写法，一模一样就行）：
-        //   1) 新增时（add == true）名称不能为空：
-        //        StrUtil.isBlank(albumName) -> throw new BusinessException(ErrorCode.PARAMS_ERROR, "相册名称不能为空")
-        //   2) 名字两边可能有空格（" 旅行 "），先 trim，再把 trim 后的值写回 album：
-        //        album.setAlbumName(StrUtil.trim(albumName));
-        //      然后重新判断 trim 后是不是空的（防止用户只打空格）—— 这是"你以为填了其实是空"的经典坑
-        //   3) 长度上限 30 个字符（数据库 varchar(128) 是硬上限，业务上限更严，和空间名保持一致）：
-        //        超过就抛 PARAMS_ERROR "相册名称过长"
-        //   4) 简介 introduction 如果传了，长度不能超过 200：
-        //        StrUtil.isNotBlank(...) && length > 200 -> 抛 PARAMS_ERROR "简介过长"
-        //
-        // 注意：校验失败一律用 throw new BusinessException(ErrorCode.XXX, "给用户看的中文提示")
-        // =====================================================================
-
-        // 下面这行只是占位，保证现在能编译通过；你写完上面的逻辑后可以删掉它
+        // TODO(2/3 未完成)：相册名称校验 —— 全文件唯一没写完的活
+        //   1) add=true 时名称不能为空；先 trim 写回 album 再判空（防"只打空格"）
+        //   2) 长度上限 30，超了抛 PARAMS_ERROR "相册名称过长"
+        //   （简介长度校验已在上面写完）
+        // 下面这行是占位，写完删掉
         log.debug("validAlbum 占位日志，albumName = {}, add = {}", albumName, add);
     }
 
     /**
+     * 越权校验（IDOR 防线）：只有相册创建者本人或管理员能操作
+     *
+     * 公开分享（isPublic=1）只代表"能看"，不代表"能改"，所以这里不判断 isPublic；
+     * "能看"由广场列表的查询条件把关 —— 写操作靠本方法把关，读操作靠查询条件把关。
      */
     @Override
     public void checkAlbumAuth(User loginUser, Album album) {
@@ -466,33 +407,6 @@ public class AlbumServiceImpl extends ServiceImpl<AlbumMapper, Album>
         if(!isOwner && !isAdmin){
             throw new BusinessException(ErrorCode.NO_AUTH_ERROR);
         }
-
-
-
-        // =====================================================================
-        // TODO(你填 3/3)：越权校验（整个改造里最重要的一处，面试必问）
-        //
-        // 背景：如果把"删除相册"的 id 随便改一个数字，就能删掉别人的相册，
-        //       那就是越权漏洞。所有"操作已有数据"的接口都必须先过这一关。
-        //
-        // 要求：只有【相册创建者本人】或【管理员】才能操作，否则抛 NO_AUTH_ERROR。
-        //
-        // 提示：
-        //   boolean isOwner = album.getUserId().equals(loginUser.getId());
-        //   boolean isAdmin = userService.isAdmin(loginUser);
-        //   if (!isOwner && !isAdmin) {
-        //       throw new BusinessException(ErrorCode.NO_AUTH_ERROR);
-        //   }
-        //
-        // 顺便想清楚两个问题（想好就行，不用写代码）：
-        //   a) 公开分享到广场的相册（isPublic = 1），陌生人能删它吗？—— 不能，公开只代表"能看"。
-        //      所以这里不判断 isPublic，公开与否不影响"能不能改"。
-        //   b) 那"能看"的权限谁来管？—— 由广场列表接口负责，那里只查 isPublic = 1 的数据。
-        //      也就是说：写操作靠这个方法把关，读操作靠查询条件把关。
-        // =====================================================================
-
-        // 下面这行只是占位，你写完上面的逻辑后可以删掉它
-        log.debug("checkAlbumAuth 占位日志，albumId = {}", album.getId());
     }
 
     /**

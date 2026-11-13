@@ -69,13 +69,18 @@ public class AiAgentClient {
      * 调用 Python 端 /api/ai/chat 对话（后续前端聊天收口到 Java 时使用）
      *
      * @param message   用户消息
-     * @param threadId  会话 id
+     * @param threadId  会话 id（服务端定 = 登录用户 id，不信任前端）
+     * @param userId    登录用户 id（透传给 Python，find_picture 越权隔离用）
      * @return 回复内容；调用失败返回 null
      */
-    public String chat(String message, String threadId) {
+    public String chat(String message, String threadId, Long userId) {
         JSONObject body = new JSONObject();
         body.set("message", message);
         body.set("thread_id", threadId == null ? "default" : threadId);
+        // 台阶 1：用户身份透传给 Python（find_picture 工具靠它做"只搜自己的图"）
+        if (userId != null) {
+            body.set("user_id", userId);
+        }
         try {
             HttpResponse response = HttpRequest.post(baseUrl + "/api/ai/chat")
                     .body(body.toString())

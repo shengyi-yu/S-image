@@ -15,6 +15,7 @@ import cn.com.laning.shengimage.model.entity.Picture;
 import cn.com.laning.shengimage.model.entity.Space;
 import cn.com.laning.shengimage.model.entity.User;
 import cn.com.laning.shengimage.model.enums.PictureReviewStatusEnum;
+import cn.com.laning.shengimage.model.vo.AiSearchPictureVO;
 import cn.com.laning.shengimage.model.vo.PictureVO;
 import cn.com.laning.shengimage.model.vo.UserVO;
 import cn.com.laning.shengimage.service.PictureAiService;
@@ -26,10 +27,12 @@ import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.util.ObjUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONUtil;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.ibatis.jdbc.SQL;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
@@ -42,10 +45,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import javax.annotation.Resource;
 import javax.servlet.http.HttpServletRequest;
 import java.io.IOException;
-import java.util.Date;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
+import java.util.*;
 import java.util.stream.Collectors;
 
 /**
@@ -552,6 +552,81 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
             cosManager.DeleteObject(thumbnailUrl);
         }
     }
+
+    /**
+     * LIKE 通配符转义：把用户输入里的 % _ \ 变成普通字符，防 LIKE 注入
+     * （不转义时搜 "%" 会命中全部图片）。反斜杠必须第一个处理。
+     */
+    private String escapeLike(String keyword) {
+        return keyword.replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_");
+    }
+
+    /**
+     * 关键词搜图（第 5 步台阶 1：内部 AI 检索，供 Python find_picture 工具调用）
+     *
+     * 流程：① 参数收口 → ② 一次 SQL 拼条件（userId 越权隔离 + 关键词 OR 命中）
+     *      → ③ 命中计分排序 → ④ 转 VO（只给公开字段）
+     * 计分：ai_tags 命中 ×2、ai_description 命中 ×1；平局按创建时间新者优先
+     */
+    @Override
+    public List<AiSearchPictureVO> searchPicturesByKeywords(Long userId, List<String> keywords, Integer limit) {
+        if (userId == null || userId <= 0 || keywords == null) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "参数不合法");
+        }
+        int realLimit = (limit == null || limit <= 0) ? 10 : Math.min(limit, 20);
+        List<String> validKeywords = keywords.stream()
+                .filter(kw -> kw != null && !kw.trim().isEmpty())
+                .map(String::trim)
+                .distinct()                                  // LLM 偶尔给重复词，去重防重复计分
+                .collect(Collectors.toList());
+        if (validKeywords.isEmpty()) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "keywords 不能为空");
+        }
+        LambdaQueryWrapper<Picture> Wrapper = new LambdaQueryWrapper<Picture>()
+                .eq(Picture::getUserId, userId)
+                .and(w -> {
+                    for(int i=0; i<validKeywords.size(); i++){
+                        String safe = escapeLike(validKeywords.get(i));
+                        if(i > 0){
+                            w.or();
+                        }
+                        w.like(Picture::getAiTags, safe)
+                                .or()
+                                .like(Picture::getAiDescription, safe);
+                    }
+                });
+        List<Picture> matched = list(Wrapper);
+        Map<Long, Integer> scoreMap = new HashMap<>();
+        for (Picture picture : matched) {
+            int score = 0;
+            String aiTag = StrUtil.nullToEmpty(picture.getAiTags());
+            String aiDescription = StrUtil.nullToEmpty(picture.getAiDescription());
+            for (String validKeyword : validKeywords) {
+                if (aiTag.contains(validKeyword)) {
+                    score += 2;
+                }
+                if (aiDescription.contains(validKeyword)) {
+                    score++;
+                }
+            }
+            scoreMap.put(picture.getId(), score);
+        }
+        matched.sort(Comparator
+                .comparingInt((Picture p) -> scoreMap.get(p.getId())).reversed()
+                .thenComparing(Picture::getCreateTime, Comparator.reverseOrder())
+                .thenComparing(Picture::getId, Comparator.reverseOrder()));
+        List<AiSearchPictureVO> ans = new ArrayList<>();
+        int size = Math.min(realLimit, matched.size());       // ★ 截断：只取前 N 名
+        for (int i = 0; i < size; i++) {
+            AiSearchPictureVO vo = new AiSearchPictureVO();
+            BeanUtils.copyProperties(matched.get(i), vo);     // ★ 一张表抄一张表（bean → bean）
+            ans.add(vo);
+        }
+        return ans;
+    }
+
 
     @Override
     public void checkPictureAuth(User loginUser, Picture picture) {

@@ -73,5 +73,7 @@ knife4j:
 ai-agent:
   base-url: http://localhost:8000
   timeout: 60
+  # 内部接口密钥（/internal/ai/* 的 X-AI-Token），Python 端 .env 配同一个值
+  internal-token: sheng-ai-internal-2026
 
 
