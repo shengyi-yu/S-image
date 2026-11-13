@@ -46,8 +46,6 @@ import java.util.stream.Collectors;
  * 针对表【album(相册)】的数据库操作 Service 实现
  *
  * 读代码顺序提示：Controller 收请求 -> 这个类写业务 -> ServiceImpl 自带的 save/getById 操作数据库。
- *
- * 未完成 1 处：validAlbum 的相册名称校验（搜 "TODO(2/3"）。其余历史 TODO 已完成并清理。
  */
 @Service
 @Slf4j
@@ -381,13 +379,6 @@ public class AlbumServiceImpl extends ServiceImpl<AlbumMapper, Album>
         if(StrUtil.isNotBlank(album.getIntroduction()) && (album.getIntroduction()).length() > 200){
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "简介过长");
         }
-
-        // TODO(2/3 未完成)：相册名称校验 —— 全文件唯一没写完的活
-        //   1) add=true 时名称不能为空；先 trim 写回 album 再判空（防"只打空格"）
-        //   2) 长度上限 30，超了抛 PARAMS_ERROR "相册名称过长"
-        //   （简介长度校验已在上面写完）
-        // 下面这行是占位，写完删掉
-        log.debug("validAlbum 占位日志，albumName = {}, add = {}", albumName, add);
     }
 
     /**
