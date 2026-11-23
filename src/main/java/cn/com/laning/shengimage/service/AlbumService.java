@@ -4,11 +4,14 @@ import cn.com.laning.shengimage.model.dto.album.AlbumAddRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumConfirmPublishRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumEditRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumMovePictureRequest;
+import cn.com.laning.shengimage.model.dto.album.AlbumPictureQueryRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumPublishRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumQueryRequest;
 import cn.com.laning.shengimage.model.entity.Album;
 import cn.com.laning.shengimage.model.entity.User;
+import cn.com.laning.shengimage.model.vo.AlbumMovePictureResultVO;
 import cn.com.laning.shengimage.model.vo.AlbumVO;
+import cn.com.laning.shengimage.model.vo.PictureVO;
 import cn.com.laning.shengimage.model.vo.PublishCheckResultVO;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -84,6 +87,18 @@ public interface AlbumService extends IService<Album> {
     Page<AlbumVO> getAlbumVOPage(Page<Album> albumPage, HttpServletRequest request);
 
     /**
+     * 获取相册详情：公开相册任何人可看，私有相册仅本人/管理员可看。
+     */
+    AlbumVO getAlbumDetail(Long albumId, User loginUser, HttpServletRequest request);
+
+    /**
+     * 分页查询相册内图片。
+     */
+    Page<PictureVO> listAlbumPictures(AlbumPictureQueryRequest queryRequest,
+                                      User loginUser,
+                                      HttpServletRequest request);
+
+    /**
      * 校验相册参数
      *
      * @param album 待校验的相册对象
@@ -149,7 +164,7 @@ public interface AlbumService extends IService<Album> {
      * @param movePictureRequest 移动请求（pictureId + targetAlbumId）
      * @param loginUser          当前登录用户（由 Controller 从 session 取，不信任前端）
      */
-    void movePictureToAlbum(AlbumMovePictureRequest movePictureRequest, User loginUser);
+    AlbumMovePictureResultVO movePictureToAlbum(AlbumMovePictureRequest movePictureRequest, User loginUser);
 
     /**
      * 获取查询条件

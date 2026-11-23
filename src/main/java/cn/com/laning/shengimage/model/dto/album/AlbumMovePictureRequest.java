@@ -27,5 +27,12 @@ public class AlbumMovePictureRequest implements Serializable {
      */
     private Long targetAlbumId;
 
+    /**
+     * 目标相册已经公开时，是否确认把疑似敏感图片移入。
+     *
+     * 默认 false。只有审查结果为 medium 时才起作用，high 永远拒绝。
+     */
+    private Boolean confirmSensitive;
+
     private static final long serialVersionUID = 1L;
 }

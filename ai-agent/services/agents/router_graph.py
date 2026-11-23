@@ -11,6 +11,7 @@ Router Graph —— 显式 StateGraph 版本的 RouterAgent
 """
 from typing import Annotated, TypedDict
 
+import httpx
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
@@ -23,7 +24,7 @@ from langgraph.types import Command, interrupt
 from pydantic import SecretStr
 
 from config.settings import get_settings
-from services.agents.router import TOOLS as BASE_TOOLS
+from services.agents.router import TOOLS as BASE_TOOLS, _normalize_user_id
 
 
 # =====================================================================
@@ -48,27 +49,114 @@ class AgentState(TypedDict, total=False):
 
 
 # =====================================================================
-# ①.5 工具：现有 3 个 + 1 个【模拟的】危险工具
+# ①.5 工具：现有工具 + 真正调用 Java 管理图片的危险工具
 # =====================================================================
 @tool
-def delete_picture(picture_id: str) -> str:
+def find_album(query: str, config: RunnableConfig) -> str:
+    """按名称在用户自己的相册里查找相册 id，供移动图片前使用。"""
+    user_id = _config_user_id(config)
+    if user_id is None:
+        return "用户身份缺失，无法查找相册"
+    try:
+        result = _call_java_picture_action(
+            "/internal/ai/albums/search",
+            {"userId": user_id, "albumName": query, "limit": 10},
+        )
+        if result.get("code") != 0:
+            return f"查找相册失败：{result.get('message') or '未知错误'}"
+        albums = result.get("data") or []
+        if not albums:
+            return f"没有找到名称包含“{query}”的相册"
+        lines = [f"找到 {len(albums)} 个相册："]
+        for index, album in enumerate(albums, 1):
+            visibility = "公开" if album.get("isPublic") == 1 else "私有"
+            lines.append(
+                f"{index}. {album.get('albumName')}（ID: {album.get('id')}，"
+                f"{visibility}，{album.get('pictureCount') or 0} 张图片）"
+            )
+        return "\n".join(lines)
+    except Exception as exc:
+        return f"查找相册失败：{str(exc)}"
+
+
+@tool
+def delete_picture(picture_id: str, config: RunnableConfig) -> str:
     """删除一张图片。
 
     Args:
         picture_id: 要删除的图片 id
     """
-    # ⚠️ 注意工具描述【故意不写"危险"】：
-    #   如果写了，LLM 会自己在文字里问用户"确认吗"，
-    #   从而绕过我们图里的 confirm 节点（用户一句"我很急直接删"就能骗过去）。
-    #   "要不要确认"是【图的责任】，不是 LLM 的责任。
-    print(f"  [delete_picture 模拟执行] 图片 id = {picture_id}")
-    return f"已删除图片 {picture_id}（模拟，没有真的删）"
+    user_id = _config_user_id(config)
+    if user_id is None:
+        return "用户身份缺失，无法删除图片"
+    try:
+        result = _call_java_picture_action(
+            "/internal/ai/pictures/delete",
+            {"userId": user_id, "pictureId": picture_id},
+        )
+        if result.get("code") != 0:
+            return f"删除失败：{result.get('message') or '未知错误'}"
+        return f"已删除图片 {picture_id}"
+    except Exception as exc:
+        return f"删除失败：{str(exc)}"
 
 
-TOOLS = BASE_TOOLS + [delete_picture]
+@tool
+def move_picture(picture_id: str, album_id: str, config: RunnableConfig) -> str:
+    """把一张图片移入指定相册。
+
+    Args:
+        picture_id: 要移动的图片 id
+        album_id: 目标相册 id
+    """
+    user_id = _config_user_id(config)
+    if user_id is None:
+        return "用户身份缺失，无法移动图片"
+    try:
+        result = _call_java_picture_action(
+            "/internal/ai/pictures/move",
+            {
+                "userId": user_id,
+                "pictureId": picture_id,
+                "albumId": album_id,
+                # 图里的 confirm 节点已经取得用户确认，Java 仍会执行风险审查。
+                "confirmSensitive": True,
+            },
+        )
+        if result.get("code") != 0:
+            return f"移动失败：{result.get('message') or '未知错误'}"
+        data = result.get("data") or {}
+        if not data.get("moved"):
+            return "图片未移动，目标相册要求再次确认"
+        return f"已把图片 {picture_id} 移入相册 {album_id}"
+    except Exception as exc:
+        return f"移动失败：{str(exc)}"
+
+
+def _config_user_id(config: RunnableConfig | None) -> int | None:
+    value = config.get("configurable", {}).get("user_id") if config else None
+    return _normalize_user_id(value)
+
+
+def _call_java_picture_action(path: str, payload: dict) -> dict:
+    settings = get_settings()
+    response = httpx.post(
+        f"{settings.internal_api_base_url}{path}",
+        headers={"X-AI-Token": settings.internal_api_token},
+        json=payload,
+        timeout=30.0,
+    )
+    response.raise_for_status()
+    body = response.json()
+    if not isinstance(body, dict):
+        raise ValueError("Java 图片管理接口返回格式不正确")
+    return body
+
+
+TOOLS = BASE_TOOLS + [find_album, move_picture, delete_picture]
 
 # 哪些工具算"危险操作"（执行前必须让用户确认）
-DANGEROUS_TOOLS = {"delete_picture"}
+DANGEROUS_TOOLS = {"delete_picture", "move_picture"}
 
 
 # =====================================================================
@@ -275,8 +363,11 @@ class RouterGraph:
 
     SYSTEM_PROMPT = """你是一个智能助手，可以帮用户：
 - 普通对话（使用 chat 工具）
-- 搜索图片（使用 search_image 工具）
+- 在用户自己的私人图库里找图片（使用 find_picture 工具，如"找那张海边的日落"）
 - 分析图片（使用 analyze_image 工具）
+- 查找相册（使用 find_album 工具把相册名解析成 album_id）
+- 把图片移入相册（先找图和相册取得 id，再使用 move_picture 工具）
+- 删除图片（先找图取得图片 id，再使用 delete_picture 工具）
 
 不论对方使用什么语言，请用中文回答问题。
 根据用户需求，调用合适的工具完成任务。"""
@@ -343,27 +434,56 @@ class RouterGraph:
         # ★ interrupt 也依赖 checkpointer 才能"暂停后恢复"
         return builder.compile(checkpointer=InMemorySaver())
 
-    async def route(self, message: str, thread_id: str = "default") -> str:
-        """对外接口，和旧版 RouterAgent.route 保持一致"""
+    async def route_result(self, message: str, thread_id: str = "default",
+                           user_id: int = None) -> dict:
+        """执行一轮对话并返回结构化结果。"""
         # 显式标注 RunnableConfig：Pylance 会按这个 TypedDict 检查字面量。
         # 不标注的话它推断成 dict[str, dict[str, str]]，和 RunnableConfig 不兼容（误报）
-        config: RunnableConfig = {"configurable": {"thread_id": thread_id}}
+        # user_id 放进 configurable：find_picture 工具从 config 取身份做越权隔离
+        config: RunnableConfig = {"configurable": {"thread_id": thread_id, "user_id": user_id}}
         result = await self.graph.ainvoke(
             {"messages": [HumanMessage(content=message)]},
             config=config,
         )
+        return self._to_chat_result(result)
 
+    async def route(self, message: str, thread_id: str = "default", user_id: int = None) -> str:
+        """兼容旧调用方的纯文本接口。"""
+        result = await self.route_result(message, thread_id, user_id)
+        return result["reply"]
+
+    def _to_chat_result(self, result: dict) -> dict:
         # ★ 如果图在 confirm 节点暂停了，返回值里会多一个 __interrupt__ 键
         if "__interrupt__" in result:
             interrupts = result["__interrupt__"]
             payload = interrupts[0].value if interrupts else {}
-            return f"[需要确认] {payload}"
+            actions = [
+                describe_dangerous([tool_call])
+                for tool_call in payload.get("tool_calls", [])
+            ]
+            return {
+                "reply": payload.get("message", "该操作需要确认"),
+                "needConfirm": True,
+                "confirmationMessage": payload.get("message", "该操作需要确认"),
+                "pendingActions": actions,
+            }
 
-        # 最后一条消息就是最终回复
-        return result["messages"][-1].content
+        content = result["messages"][-1].content
+        if isinstance(content, list):
+            content = "".join(
+                item.get("text", "") if isinstance(item, dict) else str(item)
+                for item in content
+            )
+        return {
+            "reply": str(content or ""),
+            "needConfirm": False,
+            "confirmationMessage": None,
+            "pendingActions": [],
+        }
 
-    async def resume(self, answer: bool, thread_id: str = "default") -> str:
-        """用户回答了确认弹窗之后，从这里恢复执行
+    async def resume_result(self, answer: bool, thread_id: str = "default",
+                            user_id: int = None) -> dict:
+        """用户回答了确认弹窗之后，从这里恢复执行。
 
         用法：
             reply = await graph.route("删掉图片 123", thread_id="t1")
@@ -374,14 +494,17 @@ class RouterGraph:
         Args:
             answer: True = 确认执行，False = 拒绝
         """
-        config: RunnableConfig = {"configurable": {"thread_id": thread_id}}
+        config: RunnableConfig = {
+            "configurable": {"thread_id": thread_id, "user_id": user_id}
+        }
         # ★ Command(resume=...) 就是"把答案送回那个暂停的 interrupt"
         result = await self.graph.ainvoke(Command(resume=answer), config=config)
+        chat_result = self._to_chat_result(result)
+        if not answer and not chat_result["reply"]:
+            chat_result["reply"] = "已取消操作"
+        return chat_result
 
-        if "__interrupt__" in result:
-            # 如果一次调了多个危险工具，可能还有下一个确认没处理完
-            interrupts = result["__interrupt__"]
-            payload = interrupts[0].value if interrupts else {}
-            return f"[需要确认] {payload}"
-
-        return result["messages"][-1].content
+    async def resume(self, answer: bool, thread_id: str = "default") -> str:
+        """兼容旧调用方的纯文本恢复接口。"""
+        result = await self.resume_result(answer, thread_id)
+        return result["reply"]

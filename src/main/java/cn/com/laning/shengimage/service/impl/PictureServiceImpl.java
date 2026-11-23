@@ -8,15 +8,18 @@ import cn.com.laning.shengimage.manager.FileManager;
 import cn.com.laning.shengimage.manager.upload.FilePictureUpload;
 import cn.com.laning.shengimage.manager.upload.PictureUploadTemplate;
 import cn.com.laning.shengimage.manager.upload.UrlPictureUpload;
+import cn.com.laning.shengimage.mapper.AlbumMapper;
 import cn.com.laning.shengimage.mapper.PictureMapper;
 import cn.com.laning.shengimage.model.dto.file.UploadPictureResult;
 import cn.com.laning.shengimage.model.dto.picture.*;
 import cn.com.laning.shengimage.model.entity.Picture;
 import cn.com.laning.shengimage.model.entity.Space;
 import cn.com.laning.shengimage.model.entity.User;
+import cn.com.laning.shengimage.model.entity.Album;
 import cn.com.laning.shengimage.model.enums.PictureReviewStatusEnum;
 import cn.com.laning.shengimage.model.vo.AiSearchPictureVO;
 import cn.com.laning.shengimage.model.vo.PictureVO;
+import cn.com.laning.shengimage.model.vo.PictureReanalyzeResultVO;
 import cn.com.laning.shengimage.model.vo.UserVO;
 import cn.com.laning.shengimage.service.PictureAiService;
 import cn.com.laning.shengimage.service.PictureService;
@@ -29,6 +32,7 @@ import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.extern.slf4j.Slf4j;
@@ -82,6 +86,9 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
 
     @Resource
     private PictureAiService pictureAiService;
+
+    @Resource
+    private AlbumMapper albumMapper;
 
     /**
      * 数据校验
@@ -346,6 +353,7 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         String reviewMessage = pictureQueryRequest.getReviewMessage();
         Long reviewerId = pictureQueryRequest.getReviewerId();
         Long spaceId = pictureQueryRequest.getSpaceId();
+        Long albumId = pictureQueryRequest.getAlbumId();
         boolean nullSpaceId = pictureQueryRequest.isNullSpaceId();
         String sortField = pictureQueryRequest.getSortField();
         String sortOrder = pictureQueryRequest.getSortOrder();
@@ -365,6 +373,7 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         queryWrapper.eq(ObjUtil.isNotEmpty(id), "id", id);
         queryWrapper.eq(ObjUtil.isNotEmpty(userId), "userId", userId);
         queryWrapper.eq(ObjUtil.isNotEmpty(spaceId), "spaceId", spaceId);
+        queryWrapper.eq(ObjUtil.isNotEmpty(albumId), "albumId", albumId);
         queryWrapper.isNull(nullSpaceId, "spaceId");
         queryWrapper.like(StrUtil.isNotBlank(name), "name", name);
         queryWrapper.like(StrUtil.isNotBlank(introduction), "introduction", introduction);
@@ -419,17 +428,38 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         ThrowUtils.throwIf(oldPicture == null, ErrorCode.NOT_FOUND_ERROR);
         // 校验权限
         checkPictureAuth(loginUser, oldPicture);
+        Album oldAlbum = oldPicture.getAlbumId() == null
+                ? null : albumMapper.selectById(oldPicture.getAlbumId());
 
         transactionTemplate.execute(status -> {
             // 操作数据库
             boolean result = this.removeById(pictureId);
             ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR);
+            if (oldAlbum != null) {
+                int albumUpdated = albumMapper.update(null, new LambdaUpdateWrapper<Album>()
+                        .eq(Album::getId, oldAlbum.getId())
+                        .setSql("pictureCount = GREATEST(pictureCount - 1, 0)"));
+                ThrowUtils.throwIf(albumUpdated <= 0, ErrorCode.OPERATION_ERROR, "相册计数更新失败");
+
+                if (oldPicture.getUrl() != null
+                        && oldPicture.getUrl().equals(oldAlbum.getCoverUrl())) {
+                    Picture nextCover = this.lambdaQuery()
+                            .eq(Picture::getAlbumId, oldAlbum.getId())
+                            .orderByDesc(Picture::getCreateTime)
+                            .last("LIMIT 1")
+                            .one();
+                    int coverUpdated = albumMapper.update(null, new LambdaUpdateWrapper<Album>()
+                            .eq(Album::getId, oldAlbum.getId())
+                            .set(Album::getCoverUrl, nextCover == null ? null : nextCover.getUrl()));
+                    ThrowUtils.throwIf(coverUpdated <= 0, ErrorCode.OPERATION_ERROR, "相册封面更新失败");
+                }
+            }
             // 只有私有空间才释放额度
             if (oldPicture.getSpaceId() != null) {
                 boolean update = spaceService.lambdaUpdate()
                         .eq(Space::getId, oldPicture.getSpaceId())
-                        .setSql("totalSize = totalSize - " + oldPicture.getPicSize())
-                        .setSql("totalCount = totalCount - 1")
+                        .setSql("totalSize = GREATEST(totalSize - " + safeLong(oldPicture.getPicSize()) + ", 0)")
+                        .setSql("totalCount = GREATEST(totalCount - 1, 0)")
                         .update();
                 ThrowUtils.throwIf(!update, ErrorCode.OPERATION_ERROR, "额度更新失败");
             }
@@ -545,12 +575,18 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
             return;
         }
         // 删除图片
-        cosManager.DeleteObject(pictureUrl);
+        if (!cosManager.deleteObjectByUrl(pictureUrl)) {
+            log.warn("跳过非 COS 图片文件清理, url = {}", pictureUrl);
+        }
         // 删除缩略图
         String thumbnailUrl = oldPicture.getThumbnailUrl();
         if(StrUtil.isNotBlank(thumbnailUrl)){
-            cosManager.DeleteObject(thumbnailUrl);
+            cosManager.deleteObjectByUrl(thumbnailUrl);
         }
+    }
+
+    private long safeLong(Long value) {
+        return value == null ? 0L : Math.max(value, 0L);
     }
 
     /**
@@ -625,6 +661,43 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
             ans.add(vo);
         }
         return ans;
+    }
+
+    @Override
+    public PictureReanalyzeResultVO reanalyzePictures(List<Long> pictureIds, User loginUser) {
+        ThrowUtils.throwIf(loginUser == null, ErrorCode.NO_AUTH_ERROR);
+        ThrowUtils.throwIf(CollUtil.isEmpty(pictureIds), ErrorCode.PARAMS_ERROR, "图片 id 不能为空");
+
+        List<Long> uniqueIds = pictureIds.stream()
+                .filter(Objects::nonNull)
+                .filter(id -> id > 0)
+                .distinct()
+                .limit(20)
+                .collect(Collectors.toList());
+        ThrowUtils.throwIf(uniqueIds.isEmpty(), ErrorCode.PARAMS_ERROR, "图片 id 不合法");
+
+        List<Long> acceptedIds = new ArrayList<>();
+        List<Long> skippedIds = new ArrayList<>();
+        for (Long pictureId : uniqueIds) {
+            Picture picture = this.getById(pictureId);
+            if (picture == null) {
+                skippedIds.add(pictureId);
+                continue;
+            }
+            try {
+                this.checkPictureAuth(loginUser, picture);
+            } catch (BusinessException e) {
+                skippedIds.add(pictureId);
+                continue;
+            }
+            pictureAiService.fillAiInfo(picture);
+            acceptedIds.add(pictureId);
+        }
+
+        PictureReanalyzeResultVO result = new PictureReanalyzeResultVO();
+        result.setAcceptedIds(acceptedIds);
+        result.setSkippedIds(skippedIds);
+        return result;
     }
 
 

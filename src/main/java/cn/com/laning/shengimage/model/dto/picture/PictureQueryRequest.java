@@ -103,6 +103,11 @@ public class PictureQueryRequest extends PageRequest implements Serializable {
     private Long spaceId;
 
     /**
+     * 相册 id（仅相册内图片查询使用）
+     */
+    private Long albumId;
+
+    /**
      * 是否只查询 spaceId 为你null 的数据
      */
     private boolean nullSpaceId;

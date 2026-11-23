@@ -5,8 +5,18 @@ import cn.com.laning.shengimage.common.ResultUtils;
 import cn.com.laning.shengimage.exception.ErrorCode;
 import cn.com.laning.shengimage.exception.ThrowUtils;
 import cn.com.laning.shengimage.model.dto.ai.AiSearchPicturesRequest;
+import cn.com.laning.shengimage.model.dto.ai.AiManagePictureRequest;
+import cn.com.laning.shengimage.model.dto.ai.AiSearchAlbumsRequest;
+import cn.com.laning.shengimage.model.dto.album.AlbumMovePictureRequest;
+import cn.com.laning.shengimage.model.entity.Album;
+import cn.com.laning.shengimage.model.entity.User;
+import cn.com.laning.shengimage.model.vo.AlbumVO;
 import cn.com.laning.shengimage.model.vo.AiSearchPictureVO;
+import cn.com.laning.shengimage.model.vo.AlbumMovePictureResultVO;
+import cn.com.laning.shengimage.service.AlbumService;
 import cn.com.laning.shengimage.service.PictureService;
+import cn.com.laning.shengimage.service.UserService;
+import cn.hutool.core.util.StrUtil;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -17,6 +27,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import javax.annotation.Resource;
 import java.util.List;
+import java.util.stream.Collectors;
 
 /**
  * 内部 AI 接口（服务间调用，不对前端开放）
@@ -34,6 +45,12 @@ public class InternalAiController {
     @Resource
     private PictureService pictureService;
 
+    @Resource
+    private AlbumService albumService;
+
+    @Resource
+    private UserService userService;
+
     /**
      * 内部密钥（配置在 application.yaml 的 ai-agent.internal-token）
      */
@@ -48,8 +65,7 @@ public class InternalAiController {
             @RequestBody AiSearchPicturesRequest request,
             @RequestHeader(value = "X-AI-Token", required = false) String token) {
         // ① 内部 token 鉴权（内部接口的第一道门）
-        ThrowUtils.throwIf(internalToken == null || internalToken.isEmpty()
-                || !internalToken.equals(token), ErrorCode.NO_AUTH_ERROR, "内部接口鉴权失败");
+        checkToken(token);
         // ② 参数校验
         ThrowUtils.throwIf(request == null || request.getUserId() == null
                 || request.getUserId() <= 0, ErrorCode.PARAMS_ERROR, "userId 不能为空");
@@ -59,5 +75,73 @@ public class InternalAiController {
         List<AiSearchPictureVO> result = pictureService.searchPicturesByKeywords(
                 request.getUserId(), request.getKeywords(), request.getLimit());
         return ResultUtils.success(result);
+    }
+
+    /**
+     * 按名称搜索当前用户的相册，供 AI 把"旅行相册"解析成真实 albumId。
+     */
+    @PostMapping("/albums/search")
+    public BaseResponse<List<AlbumVO>> searchAlbums(
+            @RequestBody AiSearchAlbumsRequest request,
+            @RequestHeader(value = "X-AI-Token", required = false) String token) {
+        checkToken(token);
+        ThrowUtils.throwIf(request == null || request.getUserId() == null
+                || request.getUserId() <= 0, ErrorCode.PARAMS_ERROR, "userId 不能为空");
+        int limit = request.getLimit() == null ? 10 : Math.max(1, Math.min(request.getLimit(), 20));
+        List<Album> albums = albumService.lambdaQuery()
+                .eq(Album::getUserId, request.getUserId())
+                .like(StrUtil.isNotBlank(request.getAlbumName()),
+                        Album::getAlbumName, request.getAlbumName())
+                .orderByDesc(Album::getEditTime)
+                .last("LIMIT " + limit)
+                .list();
+        return ResultUtils.success(albums.stream()
+                .map(AlbumVO::objToVo)
+                .collect(Collectors.toList()));
+    }
+
+    /**
+     * AI 把图片移入相册。权限、计数、封面和公开相册审查全部复用 Java 业务逻辑。
+     */
+    @PostMapping("/pictures/move")
+    public BaseResponse<AlbumMovePictureResultVO> movePicture(
+            @RequestBody AiManagePictureRequest request,
+            @RequestHeader(value = "X-AI-Token", required = false) String token) {
+        checkToken(token);
+        validateManageRequest(request);
+        User user = userService.getById(request.getUserId());
+        ThrowUtils.throwIf(user == null, ErrorCode.NO_AUTH_ERROR, "用户不存在");
+
+        AlbumMovePictureRequest moveRequest = new AlbumMovePictureRequest();
+        moveRequest.setPictureId(request.getPictureId());
+        moveRequest.setTargetAlbumId(request.getAlbumId());
+        moveRequest.setConfirmSensitive(Boolean.TRUE.equals(request.getConfirmSensitive()));
+        return ResultUtils.success(albumService.movePictureToAlbum(moveRequest, user));
+    }
+
+    /**
+     * AI 删除图片。删除前仍由 PictureService 做用户身份和空间权限校验。
+     */
+    @PostMapping("/pictures/delete")
+    public BaseResponse<Boolean> deletePicture(
+            @RequestBody AiManagePictureRequest request,
+            @RequestHeader(value = "X-AI-Token", required = false) String token) {
+        checkToken(token);
+        validateManageRequest(request);
+        User user = userService.getById(request.getUserId());
+        ThrowUtils.throwIf(user == null, ErrorCode.NO_AUTH_ERROR, "用户不存在");
+        pictureService.deletePicture(request.getPictureId(), user);
+        return ResultUtils.success(true);
+    }
+
+    private void checkToken(String token) {
+        ThrowUtils.throwIf(internalToken == null || internalToken.isEmpty()
+                || !internalToken.equals(token), ErrorCode.NO_AUTH_ERROR, "内部接口鉴权失败");
+    }
+
+    private void validateManageRequest(AiManagePictureRequest request) {
+        ThrowUtils.throwIf(request == null || request.getUserId() == null
+                || request.getUserId() <= 0 || request.getPictureId() == null
+                || request.getPictureId() <= 0, ErrorCode.PARAMS_ERROR, "图片管理参数不合法");
     }
 }

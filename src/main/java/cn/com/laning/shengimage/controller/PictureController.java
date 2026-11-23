@@ -14,6 +14,7 @@ import cn.com.laning.shengimage.model.entity.Space;
 import cn.com.laning.shengimage.model.entity.User;
 import cn.com.laning.shengimage.model.enums.PictureReviewStatusEnum;
 import cn.com.laning.shengimage.model.vo.PictureTagCategory;
+import cn.com.laning.shengimage.model.vo.PictureReanalyzeResultVO;
 import cn.com.laning.shengimage.model.vo.PictureVO;
 import cn.com.laning.shengimage.service.PictureService;
 import cn.com.laning.shengimage.service.SpaceService;
@@ -107,7 +108,8 @@ public class PictureController {
     @PostMapping("/delete")
     public BaseResponse<Boolean> deletePicture(@RequestBody DeleteRequest deleteRequest, HttpServletRequest request) {
         // 判断是否存在
-        if (deleteRequest == null || deleteRequest.getId() <= 0) {
+        if (deleteRequest == null || deleteRequest.getId() == null
+                || deleteRequest.getId() <= 0) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR);
         }
         User loginUser = userService.getLoginUser(request);
@@ -224,6 +226,25 @@ public class PictureController {
     }
 
     /**
+     * 分页获取当前用户自己的全部图片（不要求属于公开图库）。
+     */
+    @PostMapping("/list/my/vo")
+    public BaseResponse<Page<PictureVO>> listMyPictureVOByPage(
+            @RequestBody PictureQueryRequest pictureQueryRequest,
+            HttpServletRequest request) {
+        ThrowUtils.throwIf(pictureQueryRequest == null, ErrorCode.PARAMS_ERROR);
+        long size = pictureQueryRequest.getPageSize();
+        ThrowUtils.throwIf(size > 50, ErrorCode.PARAMS_ERROR, "每页最多 50 条");
+        User loginUser = userService.getLoginUser(request);
+        pictureQueryRequest.setUserId(loginUser.getId());
+        pictureQueryRequest.setReviewStatus(null);
+        Page<Picture> picturePage = pictureService.page(
+                new Page<>(pictureQueryRequest.getCurrent(), size),
+                pictureService.getQueryWrapper(pictureQueryRequest));
+        return ResultUtils.success(pictureService.getPictureVOPage(picturePage, request));
+    }
+
+    /**
      * 分页获取图片列表（封装类, 使用缓存）
      */
 
@@ -307,6 +328,22 @@ public class PictureController {
         pictureTagCategory.setTagList(tagList);
         pictureTagCategory.setCategoryList(categoryList);
         return ResultUtils.success(pictureTagCategory);
+    }
+
+    /**
+     * 批量重新分析图片（用户重测 / 模型升级后存量重跑）。
+     */
+    @PostMapping("/re-analyze")
+    public BaseResponse<PictureReanalyzeResultVO> reanalyzePictures(
+            @RequestBody PictureReanalyzeRequest pictureReanalyzeRequest,
+            HttpServletRequest request) {
+        ThrowUtils.throwIf(pictureReanalyzeRequest == null
+                || pictureReanalyzeRequest.getIds() == null
+                || pictureReanalyzeRequest.getIds().isEmpty(),
+                ErrorCode.PARAMS_ERROR, "图片 id 不能为空");
+        User loginUser = userService.getLoginUser(request);
+        return ResultUtils.success(pictureService.reanalyzePictures(
+                pictureReanalyzeRequest.getIds(), loginUser));
     }
 
     /**

@@ -51,4 +51,9 @@ public class AiAnalyzeResult implements Serializable {
      * 风险等级：low / medium / high（4b 新增）
      */
     private String riskLevel;
+
+    /**
+     * 产生本次结果的多模态模型版本。
+     */
+    private String modelVersion;
 }

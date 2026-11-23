@@ -2,8 +2,16 @@
 API 路由
 """
 from fastapi import APIRouter
-from api.schemas import ChatRequest, ChatResponse, AnalyzeRequest, AnalyzeData, AnalyzeResponse
-from services.agents.router import RouterAgent
+from api.schemas import (
+    AnalyzeData,
+    AnalyzeRequest,
+    AnalyzeResponse,
+    ChatConfirmRequest,
+    ChatData,
+    ChatRequest,
+    ChatResponse,
+)
+from services.agents.router_graph import RouterGraph
 from services.agents.image_agent import ImageRecognitionAgent
 
 router = APIRouter()
@@ -13,11 +21,11 @@ _router = None
 _image_agent = None
 
 
-def get_router() -> RouterAgent:
-    """获取 RouterAgent 单例"""
+def get_router() -> RouterGraph:
+    """获取带 interrupt 确认能力的 RouterGraph 单例"""
     global _router
     if _router is None:
-        _router = RouterAgent()
+        _router = RouterGraph()
     return _router
 
 
@@ -49,15 +57,29 @@ async def chat(request: ChatRequest):
     直接调用 RouterAgent 处理
     """
     router = get_router()
-    response = await router.route(
+    response = await router.route_result(
         message=request.message,
         thread_id=request.thread_id,
-        user_id=request.user_id
+        user_id=request.user_id,
     )
     return ChatResponse(
         code=0,
-        data=response
+        data=ChatData(**response),
     )
+
+
+@router.post("/chat/confirm", response_model=ChatResponse)
+async def confirm_chat(request: ChatConfirmRequest):
+    """
+    恢复被 interrupt 暂停的危险操作。
+    """
+    router = get_router()
+    response = await router.resume_result(
+        answer=request.approved,
+        thread_id=request.thread_id,
+        user_id=request.user_id,
+    )
+    return ChatResponse(code=0, data=ChatData(**response))
 
 
 @router.post("/analyze", response_model=AnalyzeResponse)
@@ -84,6 +106,7 @@ async def analyze(request: AnalyzeRequest):
                 scene=result.scene,
                 sensitiveTags=result.sensitiveTags,
                 riskLevel=result.riskLevel,
+                modelVersion=image_agent.settings.vision_model,
             )
         )
     except Exception as e:

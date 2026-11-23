@@ -21,6 +21,10 @@ class Settings(BaseSettings):
     # Tavily 搜索配置
     tavily_api_key: str = ""
 
+    # Java 内部接口（第 5 步：find_picture 调 Java 检索自己的图库）
+    internal_api_base_url: str = "http://localhost:8123/api"
+    internal_api_token: str = "sheng-ai-internal-2026"   # 和 Java 的 ai-agent.internal-token 保持一致
+
     # 服务配置
     app_host: str = "0.0.0.0"
     app_port: int = 8000

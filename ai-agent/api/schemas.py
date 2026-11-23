@@ -23,10 +23,24 @@ class ChatRequest(BaseModel):
     user_id: Optional[int] = None
 
 
+class ChatData(BaseModel):
+    """对话结果；危险操作时 needConfirm=true。"""
+    reply: str
+    needConfirm: bool = False
+    confirmationMessage: Optional[str] = None
+    pendingActions: List[str] = []
+
+
 class ChatResponse(BaseModel):
     code: int = 0
     message: str = "success"
-    data: Optional[str] = None
+    data: Optional[ChatData] = None
+
+
+class ChatConfirmRequest(BaseModel):
+    thread_id: Optional[str] = "default"
+    user_id: Optional[int] = None
+    approved: bool
 
 
 # ========== 图片分析 ==========
@@ -47,6 +61,7 @@ class AnalyzeData(BaseModel):
     # 4b 新增：敏感分析（供 Java 端发布审查用）
     sensitiveTags: List[str] = []
     riskLevel: str = "low"
+    modelVersion: str = ""
 
 
 class AnalyzeResponse(BaseModel):

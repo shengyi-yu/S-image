@@ -1,6 +1,7 @@
 package cn.com.laning.shengimage.manager;
 
 import cn.com.laning.shengimage.model.dto.ai.AiAnalyzeResult;
+import cn.com.laning.shengimage.model.vo.AiChatResultVO;
 import cn.hutool.http.HttpRequest;
 import cn.hutool.http.HttpResponse;
 import cn.hutool.json.JSONObject;
@@ -73,7 +74,7 @@ public class AiAgentClient {
      * @param userId    登录用户 id（透传给 Python，find_picture 越权隔离用）
      * @return 回复内容；调用失败返回 null
      */
-    public String chat(String message, String threadId, Long userId) {
+    public AiChatResultVO chat(String message, String threadId, Long userId) {
         JSONObject body = new JSONObject();
         body.set("message", message);
         body.set("thread_id", threadId == null ? "default" : threadId);
@@ -81,8 +82,23 @@ public class AiAgentClient {
         if (userId != null) {
             body.set("user_id", userId);
         }
+        return postChat("/api/ai/chat", body, message);
+    }
+
+    /**
+     * 恢复被 interrupt 暂停的危险操作。
+     */
+    public AiChatResultVO confirm(String threadId, Long userId, boolean approved) {
+        JSONObject body = new JSONObject();
+        body.set("thread_id", threadId == null ? "default" : threadId);
+        body.set("user_id", userId);
+        body.set("approved", approved);
+        return postChat("/api/ai/chat/confirm", body, "confirm");
+    }
+
+    private AiChatResultVO postChat(String path, JSONObject body, String logMessage) {
         try {
-            HttpResponse response = HttpRequest.post(baseUrl + "/api/ai/chat")
+            HttpResponse response = HttpRequest.post(baseUrl + path)
                     .body(body.toString())
                     .contentType("application/json")
                     .timeout(timeout * 1000)
@@ -96,9 +112,10 @@ public class AiAgentClient {
                 log.warn("AI 对话业务失败: {}", json.getStr("message"));
                 return null;
             }
-            return json.getStr("data");
+            JSONObject data = json.getJSONObject("data");
+            return data == null ? null : data.toBean(AiChatResultVO.class);
         } catch (Exception e) {
-            log.error("调用 AI Agent 服务异常, message = {}", message, e);
+            log.error("调用 AI Agent 服务异常, message = {}", logMessage, e);
             return null;
         }
     }

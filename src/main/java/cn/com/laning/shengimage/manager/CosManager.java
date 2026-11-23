@@ -13,6 +13,9 @@ import org.springframework.stereotype.Component;
 
 import javax.annotation.Resource;
 import java.io.File;
+import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -86,6 +89,43 @@ public class CosManager {
      */
     public void DeleteObject(String key) {
         cosClient.deleteObject(cosClientConfig.getBucket(), key);
+    }
+
+    /**
+     * 按图片完整 URL 删除 COS 对象。
+     *
+     * 数据库存的是公网 URL，而 COS SDK 需要对象 key，不能把 URL 原样传进去。
+     * 这里只接受当前桶域名或腾讯云 COS 域名，避免误删外部站点资源。
+     *
+     * @return true 表示已识别为 COS URL 并发起删除
+     */
+    public boolean deleteObjectByUrl(String fileUrl) {
+        if (fileUrl == null || fileUrl.trim().isEmpty()) {
+            return false;
+        }
+        try {
+            URI fileUri = URI.create(fileUrl.trim());
+            URI hostUri = URI.create(cosClientConfig.getHost());
+            String fileHost = fileUri.getHost();
+            String configuredHost = hostUri.getHost();
+            if (fileHost == null || configuredHost == null) {
+                return false;
+            }
+            boolean sameBucket = configuredHost.equalsIgnoreCase(fileHost)
+                    || fileHost.toLowerCase().endsWith(".myqcloud.com");
+            if (!sameBucket) {
+                return false;
+            }
+            String key = URLDecoder.decode(fileUri.getPath(), StandardCharsets.UTF_8.name());
+            key = key.replaceFirst("^/+", "");
+            if (key.isEmpty()) {
+                return false;
+            }
+            cosClient.deleteObject(cosClientConfig.getBucket(), key);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
 }

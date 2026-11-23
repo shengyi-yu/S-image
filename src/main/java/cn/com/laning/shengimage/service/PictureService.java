@@ -6,6 +6,7 @@ import cn.com.laning.shengimage.model.entity.Picture;
 import cn.com.laning.shengimage.model.entity.User;
 import cn.com.laning.shengimage.model.vo.AiSearchPictureVO;
 import cn.com.laning.shengimage.model.vo.PictureVO;
+import cn.com.laning.shengimage.model.vo.PictureReanalyzeResultVO;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.IService;
@@ -70,6 +71,11 @@ public interface PictureService extends IService<Picture> {
      * @return 命中的图片（公开字段），按相关度降序
      */
     List<AiSearchPictureVO> searchPicturesByKeywords(Long userId, List<String> keywords, Integer limit);
+
+    /**
+     * 批量重新分析图片（手动重测/模型升级后重跑）。
+     */
+    PictureReanalyzeResultVO reanalyzePictures(List<Long> pictureIds, User loginUser);
 
     /**
      * 校验

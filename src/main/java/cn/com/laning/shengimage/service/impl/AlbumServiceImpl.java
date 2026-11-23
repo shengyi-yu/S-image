@@ -10,13 +10,17 @@ import cn.com.laning.shengimage.model.dto.album.AlbumAddRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumConfirmPublishRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumEditRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumMovePictureRequest;
+import cn.com.laning.shengimage.model.dto.album.AlbumPictureQueryRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumPublishRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumQueryRequest;
+import cn.com.laning.shengimage.model.dto.picture.PictureQueryRequest;
 import cn.com.laning.shengimage.model.entity.Album;
 import cn.com.laning.shengimage.model.entity.Picture;
 import cn.com.laning.shengimage.model.entity.PictureAiAnalysis;
 import cn.com.laning.shengimage.model.entity.User;
+import cn.com.laning.shengimage.model.vo.AlbumMovePictureResultVO;
 import cn.com.laning.shengimage.model.vo.AlbumVO;
+import cn.com.laning.shengimage.model.vo.PictureVO;
 import cn.com.laning.shengimage.model.vo.PublishCheckResultVO;
 import cn.com.laning.shengimage.service.AlbumService;
 import cn.com.laning.shengimage.service.PictureAiService;
@@ -297,6 +301,9 @@ public class AlbumServiceImpl extends ServiceImpl<AlbumMapper, Album>
         ThrowUtils.throwIf(album == null, ErrorCode.NOT_FOUND_ERROR, "相册不存在");
         this.checkAlbumAuth(loginUser, album);
 
+        // 确认动作也要重新核对当前状态，防止等待确认期间新增了 high 风险图片。
+        this.checkSensitiveBeforePublish(album);
+
         // ② ★ 留痕 + 发布：写在【同一条 update】里（思考题答案）
         //    为什么一次而不是两次：它们是同一个业务动作（"经确认的发布"）的两个面，
         //    分两条写会短暂出现"已发布但没留痕"的中间态 —— 审计就漏了；
@@ -353,6 +360,39 @@ public class AlbumServiceImpl extends ServiceImpl<AlbumMapper, Album>
         });
         albumVOPage.setRecords(albumVOList);
         return albumVOPage;
+    }
+
+    @Override
+    public AlbumVO getAlbumDetail(Long albumId, User loginUser, HttpServletRequest request) {
+        Album album = this.getById(albumId);
+        ThrowUtils.throwIf(album == null, ErrorCode.NOT_FOUND_ERROR, "相册不存在");
+        if (!Integer.valueOf(1).equals(album.getIsPublic())) {
+            this.checkAlbumAuth(loginUser, album);
+        }
+        return this.getAlbumVO(album, request);
+    }
+
+    @Override
+    public Page<PictureVO> listAlbumPictures(AlbumPictureQueryRequest queryRequest,
+                                             User loginUser,
+                                             HttpServletRequest request) {
+        Album album = this.getById(queryRequest.getAlbumId());
+        ThrowUtils.throwIf(album == null, ErrorCode.NOT_FOUND_ERROR, "相册不存在");
+        if (!Integer.valueOf(1).equals(album.getIsPublic())) {
+            this.checkAlbumAuth(loginUser, album);
+        }
+
+        PictureQueryRequest pictureQuery = new PictureQueryRequest();
+        pictureQuery.setCurrent(queryRequest.getCurrent());
+        pictureQuery.setPageSize(queryRequest.getPageSize());
+        pictureQuery.setSortField("createTime");
+        pictureQuery.setSortOrder("descend");
+        pictureQuery.setAlbumId(album.getId());
+        pictureQuery.setSearchText(queryRequest.getSearchText());
+        Page<Picture> picturePage = pictureService.page(
+                new Page<>(pictureQuery.getCurrent(), pictureQuery.getPageSize()),
+                pictureService.getQueryWrapper(pictureQuery));
+        return pictureService.getPictureVOPage(picturePage, request);
     }
 
     /**
@@ -418,7 +458,8 @@ public class AlbumServiceImpl extends ServiceImpl<AlbumMapper, Album>
      * （业务语义、事务边界、权限要求，详见 AlbumService.movePictureToAlbum 的 Javadoc）
      */
     @Override
-    public void movePictureToAlbum(AlbumMovePictureRequest movePictureRequest, User loginUser) {
+    public AlbumMovePictureResultVO movePictureToAlbum(AlbumMovePictureRequest movePictureRequest,
+                                                       User loginUser) {
         Long pictureId = movePictureRequest.getPictureId();
         Long targetAlbumId = movePictureRequest.getTargetAlbumId();
 
@@ -444,13 +485,28 @@ public class AlbumServiceImpl extends ServiceImpl<AlbumMapper, Album>
 
         // ③ 幂等：已经在目标位置就直接返回，否则点两次按钮计数会错乱
         if (ObjUtil.equals(oldAlbumId, targetAlbumId)) {
-            return;
+            return buildMoveResult(true, null, null);
+        }
+
+        // ③.5 不变量审查：往已公开相册里加图等价于新增公开内容。
+        // high 直接拒；medium 必须带确认标记；未检测则发起分析并阻止本次移动。
+        boolean confirmedSensitive = false;
+        if (targetAlbum != null && Integer.valueOf(1).equals(targetAlbum.getIsPublic())) {
+            PublishCheckResultVO pictureCheck = checkPictureBeforeMovingToPublicAlbum(picture);
+            if (pictureCheck != null && pictureCheck.isNeedConfirm()) {
+                if (!Boolean.TRUE.equals(movePictureRequest.getConfirmSensitive())) {
+                    return buildMoveResult(false, pictureCheck.getRiskLevel(),
+                            pictureCheck.getSensitiveTags());
+                }
+                confirmedSensitive = true;
+            }
         }
 
         // lambda 捕获的局部变量必须是"有效 final"（只能赋值一次），
         // 而上面两个 Album 都是先声明后赋值，所以复制一份给 lambda 用（对象还是同一个）
         final Album finalTargetAlbum = targetAlbum;
         final Album finalOldAlbum = oldAlbum;
+        final boolean finalConfirmedSensitive = confirmedSensitive;
 
         // ④ 事务：改归属 + 旧相册计数 + 新相册计数，三件事同生共死，任何一件失败全部回滚
         transactionTemplate.execute(status -> {
@@ -487,8 +543,71 @@ public class AlbumServiceImpl extends ServiceImpl<AlbumMapper, Album>
                         .set(Album::getCoverUrl, null).update();
                 ThrowUtils.throwIf(!coverCleared, ErrorCode.OPERATION_ERROR, "封面清理失败");
             }
+            if (finalConfirmedSensitive) {
+                boolean confirmed = this.lambdaUpdate().eq(Album::getId, targetAlbumId)
+                        .set(Album::getPublishConfirmedBy, loginUser.getId())
+                        .set(Album::getPublishConfirmedAt, new Date()).update();
+                ThrowUtils.throwIf(!confirmed, ErrorCode.OPERATION_ERROR, "发布确认留痕失败");
+            }
             return true;
         });
+        return buildMoveResult(true, null, null);
+    }
+
+    /**
+     * 单张图片移入公开相册前的审查。
+     *
+     * 返回 null 表示 low、可直接移动；返回 needConfirm 表示 medium。
+     * high 和检测未完成直接抛业务异常。
+     */
+    private PublishCheckResultVO checkPictureBeforeMovingToPublicAlbum(Picture picture) {
+        Integer sensitiveStatus = picture.getSensitiveStatus();
+        if (sensitiveStatus == null || sensitiveStatus == 0) {
+            PictureAiAnalysis latest = pictureAiAnalysisMapper.selectOne(
+                    new LambdaQueryWrapper<PictureAiAnalysis>()
+                            .eq(PictureAiAnalysis::getPictureId, picture.getId())
+                            .orderByDesc(PictureAiAnalysis::getId)
+                            .last("LIMIT 1"));
+            if (latest == null || !Integer.valueOf(1).equals(latest.getStatus())) {
+                pictureAiService.fillAiInfo(picture);
+            }
+            throw new BusinessException(ErrorCode.OPERATION_ERROR,
+                    "图片尚未完成敏感检测，已发起重新检测，请稍后重试");
+        }
+
+        String risk = picture.getRiskLevel();
+        if (StrUtil.isBlank(risk)) {
+            risk = Integer.valueOf(2).equals(sensitiveStatus) ? "medium" : "low";
+        }
+        if ("high".equalsIgnoreCase(risk)) {
+            throw new BusinessException(ErrorCode.FORBIDDEN_ERROR,
+                    "图片涉及高风险敏感内容，不允许加入公开相册");
+        }
+        if (!"medium".equalsIgnoreCase(risk)) {
+            return null;
+        }
+
+        List<String> sensitiveTags = new ArrayList<>();
+        if (StrUtil.isNotBlank(picture.getSensitiveTags())) {
+            sensitiveTags = JSONUtil.toList(
+                    JSONUtil.parseArray(picture.getSensitiveTags()), String.class);
+        }
+        PublishCheckResultVO result = new PublishCheckResultVO();
+        result.setNeedConfirm(true);
+        result.setRiskLevel("medium");
+        result.setSensitiveTags(sensitiveTags);
+        return result;
+    }
+
+    private AlbumMovePictureResultVO buildMoveResult(boolean moved,
+                                                     String riskLevel,
+                                                     List<String> sensitiveTags) {
+        AlbumMovePictureResultVO result = new AlbumMovePictureResultVO();
+        result.setMoved(moved);
+        result.setNeedConfirm(!moved);
+        result.setRiskLevel(riskLevel);
+        result.setSensitiveTags(sensitiveTags);
+        return result;
     }
 
     /**

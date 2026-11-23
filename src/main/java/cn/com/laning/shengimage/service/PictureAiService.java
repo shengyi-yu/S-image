@@ -6,6 +6,7 @@ import cn.com.laning.shengimage.mapper.PictureMapper;
 import cn.com.laning.shengimage.model.dto.ai.AiAnalyzeResult;
 import cn.com.laning.shengimage.model.entity.Picture;
 import cn.com.laning.shengimage.model.entity.PictureAiAnalysis;
+import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONUtil;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Async;
@@ -25,6 +26,8 @@ import java.util.List;
 @Service
 @Slf4j
 public class PictureAiService {
+
+    private static final int MAX_ATTEMPTS = 3;
 
     @Resource
     private AiAgentClient aiAgentClient;
@@ -52,65 +55,93 @@ public class PictureAiService {
             return;
         }
 
-        // ① 插入"处理中"日志（在 try 之前，catch 里还要用）
-        PictureAiAnalysis analysisLog = new PictureAiAnalysis();
-        analysisLog.setPictureId(picture.getId());
-        analysisLog.setTaskType("sensitive");
-        analysisLog.setStatus(1);   // 1 = 处理中
-        analysisLog.setRetryCount(0);
-        analysisLog.setCreateTime(new Date());
-        pictureAiAnalysisMapper.insert(analysisLog);
-
-        try {
-            AiAnalyzeResult result = aiAgentClient.analyze(picture.getUrl(), null);
-
-            if (result == null || result.getTags() == null || result.getTags().isEmpty()) {
-                log.warn("AI 分析无结果，跳过，pictureId = {}", picture.getId());
-                // ② 失败也要写日志（审计的价值就是失败留痕）
-                analysisLog.setStatus(3);   // 3 = 失败
-                analysisLog.setErrorMessage("AI 分析无结果");
-                pictureAiAnalysisMapper.updateById(analysisLog);
-                return;
-            }
-
-            // ③ 成功：更新日志 + 存 result JSON（供追溯"当时判成什么"）
-            analysisLog.setStatus(2);   // 2 = 成功
-            analysisLog.setResult(JSONUtil.toJsonStr(result));
-            pictureAiAnalysisMapper.updateById(analysisLog);
-
-            // ④ 推导敏感判定（业务规则在代码里，不靠 prompt）
-            List<String> sensitiveTags = result.getSensitiveTags();
-            int sensitiveStatus = (sensitiveTags != null && !sensitiveTags.isEmpty()) ? 2 : 1;
-            // 有敏感标签 → 2(疑似敏感)；无 → 1(正常)；分析失败 → 不改(保持 0 未检测)
-
-            // 只更新 AI 字段，避免覆盖用户手动修改的其它字段
-            Picture update = new Picture();
-            update.setId(picture.getId());
-            update.setAiTags(JSONUtil.toJsonStr(result.getTags()));
-            update.setAiDescription(result.getDescription());
-            // ⑤ 冗余字段一起更新（"存当前"）
-            update.setSensitiveStatus(sensitiveStatus);
-            update.setSensitiveTags(sensitiveTags == null ? null : JSONUtil.toJsonStr(sensitiveTags));
-            update.setSensitiveCheckTime(new Date());
-            // 4c：riskLevel 也冗余（发布审查三档判定要秒查，决策点 1）
-            update.setRiskLevel(result.getRiskLevel());
-
-            boolean updated = pictureMapper.updateById(update) > 0;
-            if (!updated) {
-                log.warn("AI 标签入库失败，pictureId = {}", picture.getId());
-            } else {
-                log.info("AI 标签生成成功, pictureId = {}, tags = {}", picture.getId(), result.getTags());
-            }
-        } catch (Exception e) {
-            log.error("AI 标签生成异常, pictureId = {}", picture.getId(), e);
-            // ⑥ 异常时也要更新日志为失败
+        for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+            PictureAiAnalysis analysisLog = createProcessingLog(picture.getId(), attempt);
             try {
-                analysisLog.setStatus(3);
-                analysisLog.setErrorMessage(e.getMessage());
+                AiAnalyzeResult result = aiAgentClient.analyze(picture.getUrl(), null);
+                if (result == null || (StrUtil.isBlank(result.getDescription())
+                        && (result.getTags() == null || result.getTags().isEmpty()))) {
+                    markFailed(analysisLog, "AI 分析无结果");
+                    if (!waitBeforeRetry(picture.getId(), attempt)) {
+                        return;
+                    }
+                    continue;
+                }
+
+                analysisLog.setStatus(2);
+                analysisLog.setResult(JSONUtil.toJsonStr(result));
+                analysisLog.setModelVersion(result.getModelVersion());
+                analysisLog.setUpdateTime(new Date());
                 pictureAiAnalysisMapper.updateById(analysisLog);
-            } catch (Exception ignore) {
-                // 日志记录本身失败不能影响主流程（这里是异步任务，本来也不影响上传）
+                writeAnalysisResult(picture.getId(), result);
+                return;
+            } catch (Exception e) {
+                log.error("AI 标签生成异常, pictureId = {}, attempt = {}",
+                        picture.getId(), attempt + 1, e);
+                markFailed(analysisLog, StrUtil.nullToEmpty(e.getMessage()));
+                if (!waitBeforeRetry(picture.getId(), attempt)) {
+                    return;
+                }
             }
+        }
+        log.error("AI 分析达到最大重试次数, pictureId = {}", picture.getId());
+    }
+
+    private PictureAiAnalysis createProcessingLog(Long pictureId, int retryCount) {
+        PictureAiAnalysis analysisLog = new PictureAiAnalysis();
+        analysisLog.setPictureId(pictureId);
+        analysisLog.setTaskType("sensitive");
+        analysisLog.setStatus(1);
+        analysisLog.setRetryCount(retryCount);
+        analysisLog.setCreateTime(new Date());
+        analysisLog.setUpdateTime(new Date());
+        pictureAiAnalysisMapper.insert(analysisLog);
+        return analysisLog;
+    }
+
+    private void markFailed(PictureAiAnalysis analysisLog, String errorMessage) {
+        try {
+            analysisLog.setStatus(3);
+            analysisLog.setErrorMessage(StrUtil.maxLength(errorMessage, 500));
+            analysisLog.setUpdateTime(new Date());
+            pictureAiAnalysisMapper.updateById(analysisLog);
+        } catch (Exception logException) {
+            log.warn("AI 失败日志写入失败, pictureId = {}", analysisLog.getPictureId(), logException);
+        }
+    }
+
+    private boolean waitBeforeRetry(Long pictureId, int attempt) {
+        if (attempt >= MAX_ATTEMPTS - 1) {
+            return false;
+        }
+        try {
+            Thread.sleep(1000L * (attempt + 1));
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.warn("AI 重试等待被中断, pictureId = {}", pictureId);
+            return false;
+        }
+    }
+
+    private void writeAnalysisResult(Long pictureId, AiAnalyzeResult result) {
+        List<String> sensitiveTags = result.getSensitiveTags();
+        int sensitiveStatus = (sensitiveTags != null && !sensitiveTags.isEmpty()) ? 2 : 1;
+
+        Picture update = new Picture();
+        update.setId(pictureId);
+        update.setAiTags(result.getTags() == null ? "[]" : JSONUtil.toJsonStr(result.getTags()));
+        update.setAiDescription(result.getDescription());
+        update.setSensitiveStatus(sensitiveStatus);
+        update.setSensitiveTags(sensitiveTags == null ? null : JSONUtil.toJsonStr(sensitiveTags));
+        update.setSensitiveCheckTime(new Date());
+        update.setRiskLevel(StrUtil.blankToDefault(result.getRiskLevel(), "low"));
+
+        boolean updated = pictureMapper.updateById(update) > 0;
+        if (!updated) {
+            log.warn("AI 标签入库失败，pictureId = {}", pictureId);
+        } else {
+            log.info("AI 标签生成成功, pictureId = {}, tags = {}", pictureId, result.getTags());
         }
     }
 }

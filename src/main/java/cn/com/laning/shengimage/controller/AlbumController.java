@@ -3,16 +3,21 @@ package cn.com.laning.shengimage.controller;
 import cn.com.laning.shengimage.common.BaseResponse;
 import cn.com.laning.shengimage.common.DeleteRequest;
 import cn.com.laning.shengimage.common.ResultUtils;
+import cn.com.laning.shengimage.exception.BusinessException;
 import cn.com.laning.shengimage.exception.ErrorCode;
 import cn.com.laning.shengimage.exception.ThrowUtils;
 import cn.com.laning.shengimage.model.dto.album.AlbumAddRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumConfirmPublishRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumEditRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumMovePictureRequest;
+import cn.com.laning.shengimage.model.dto.album.AlbumPictureQueryRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumPublishRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumQueryRequest;
 import cn.com.laning.shengimage.model.entity.Album;
 import cn.com.laning.shengimage.model.entity.User;
+import cn.com.laning.shengimage.model.vo.AlbumMovePictureResultVO;
+import cn.com.laning.shengimage.model.vo.AlbumVO;
+import cn.com.laning.shengimage.model.vo.PictureVO;
 import cn.com.laning.shengimage.model.vo.PublishCheckResultVO;
 import cn.com.laning.shengimage.service.AlbumService;
 import cn.com.laning.shengimage.service.UserService;
@@ -90,6 +95,37 @@ public class AlbumController {
     }
 
     /**
+     * 获取相册详情。公开相册允许游客查看，私有相册需要本人或管理员登录。
+     */
+    @PostMapping("/get/vo")
+    public BaseResponse<AlbumVO> getAlbumVO(@RequestBody AlbumQueryRequest albumQueryRequest,
+                                            HttpServletRequest request) {
+        ThrowUtils.throwIf(albumQueryRequest == null || albumQueryRequest.getId() == null
+                || albumQueryRequest.getId() <= 0, ErrorCode.PARAMS_ERROR, "相册 id 不能为空");
+        User loginUser = getOptionalLoginUser(request);
+        return ResultUtils.success(albumService.getAlbumDetail(
+                albumQueryRequest.getId(), loginUser, request));
+    }
+
+    /**
+     * 分页查询相册内图片。
+     */
+    @PostMapping("/list/picture/vo")
+    public BaseResponse<Page<PictureVO>> listAlbumPictures(
+            @RequestBody AlbumPictureQueryRequest albumPictureQueryRequest,
+            HttpServletRequest request) {
+        ThrowUtils.throwIf(albumPictureQueryRequest == null
+                || albumPictureQueryRequest.getAlbumId() == null
+                || albumPictureQueryRequest.getAlbumId() <= 0,
+                ErrorCode.PARAMS_ERROR, "相册 id 不能为空");
+        ThrowUtils.throwIf(albumPictureQueryRequest.getPageSize() > 20,
+                ErrorCode.PARAMS_ERROR, "每页最多 20 条");
+        User loginUser = getOptionalLoginUser(request);
+        return ResultUtils.success(albumService.listAlbumPictures(
+                albumPictureQueryRequest, loginUser, request));
+    }
+
+    /**
      * 删除相册
      *
      * 这个方法演示了"操作已有数据"的标准四步：
@@ -131,14 +167,14 @@ public class AlbumController {
      *   3. 调 service
      */
     @PostMapping("/move-picture")
-    public BaseResponse<Boolean> movePicture(@RequestBody AlbumMovePictureRequest movePictureRequest,
-                                             HttpServletRequest request) {
+    public BaseResponse<AlbumMovePictureResultVO> movePicture(
+            @RequestBody AlbumMovePictureRequest movePictureRequest,
+            HttpServletRequest request) {
         // pictureId 是 Long（包装类型），必须先判 null 再比大小，否则 null 会拆箱 NPE
         ThrowUtils.throwIf(movePictureRequest == null || movePictureRequest.getPictureId() == null
                 || movePictureRequest.getPictureId() <= 0, ErrorCode.PARAMS_ERROR, "图片 id 不能为空");
         User loginUser = userService.getLoginUser(request);
-        albumService.movePictureToAlbum(movePictureRequest, loginUser);
-        return ResultUtils.success(true);
+        return ResultUtils.success(albumService.movePictureToAlbum(movePictureRequest, loginUser));
 
 
     }
@@ -215,5 +251,16 @@ public class AlbumController {
         User loginUser = userService.getLoginUser(request);
         albumService.confirmPublish(albumConfirmPublishRequest, loginUser);
         return ResultUtils.success(true);
+    }
+
+    /**
+     * 公开页面允许游客访问，私有页面再要求登录。
+     */
+    private User getOptionalLoginUser(HttpServletRequest request) {
+        try {
+            return userService.getLoginUser(request);
+        } catch (BusinessException e) {
+            return null;
+        }
     }
 }
