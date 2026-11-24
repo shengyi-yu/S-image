@@ -10,6 +10,7 @@ import cn.com.laning.shengimage.exception.ErrorCode;
 import cn.com.laning.shengimage.exception.ThrowUtils;
 import cn.com.laning.shengimage.model.dto.picture.*;
 import cn.com.laning.shengimage.model.entity.Picture;
+import cn.com.laning.shengimage.model.entity.Album;
 import cn.com.laning.shengimage.model.entity.Space;
 import cn.com.laning.shengimage.model.entity.User;
 import cn.com.laning.shengimage.model.enums.PictureReviewStatusEnum;
@@ -17,6 +18,7 @@ import cn.com.laning.shengimage.model.vo.PictureTagCategory;
 import cn.com.laning.shengimage.model.vo.PictureReanalyzeResultVO;
 import cn.com.laning.shengimage.model.vo.PictureVO;
 import cn.com.laning.shengimage.service.PictureService;
+import cn.com.laning.shengimage.service.AlbumService;
 import cn.com.laning.shengimage.service.SpaceService;
 import cn.com.laning.shengimage.service.UserService;
 import cn.hutool.core.util.RandomUtil;
@@ -53,6 +55,9 @@ public class PictureController {
 
     @Resource
     private SpaceService spaceService;
+
+    @Resource
+    private AlbumService albumService;
 
     @Resource
     private StringRedisTemplate stringRedisTemplate;
@@ -166,17 +171,25 @@ public class PictureController {
     @GetMapping("/get/vo")
     public BaseResponse<PictureVO> getPictureVOById(long id, HttpServletRequest request) {
         ThrowUtils.throwIf(id <= 0, ErrorCode.PARAMS_ERROR);
-        // 查询数据库
         Picture picture = pictureService.getById(id);
         ThrowUtils.throwIf(picture == null, ErrorCode.NOT_FOUND_ERROR);
-        // 空间权限校验
-        Long spaceId = picture.getSpaceId();
-        if (spaceId != null){
-            User loginUser = userService.getLoginUser(request);
-            pictureService.checkPictureAuth(loginUser,picture);
+
+        User loginUser = getOptionalLoginUser(request);
+        boolean ownerOrAdmin = isOwnerOrAdmin(loginUser, picture);
+        if (!ownerOrAdmin) {
+            Album album = picture.getAlbumId() == null ? null : albumService.getById(picture.getAlbumId());
+            boolean publicAlbumPicture = album != null && Integer.valueOf(1).equals(album.getIsPublic());
+            ThrowUtils.throwIf(!publicAlbumPicture, ErrorCode.NO_AUTH_ERROR, "无权查看该图片");
         }
-        // 获取封装类
-        return ResultUtils.success(pictureService.getPictureVO(picture, request));
+
+        PictureVO pictureVO = pictureService.getPictureVO(picture, request);
+        if (!ownerOrAdmin) {
+            pictureVO.setSensitiveStatus(null);
+            pictureVO.setSensitiveTags(null);
+            pictureVO.setSensitiveCheckTime(null);
+            pictureVO.setRiskLevel(null);
+        }
+        return ResultUtils.success(pictureVO);
     }
 
     /**
@@ -206,9 +219,8 @@ public class PictureController {
         // 权限校验
         Long spaceId = pictureQueryRequest.getSpaceId();
         if(spaceId == null){
-            // 公共图库：只看审核通过的
-            pictureQueryRequest.setReviewStatus(PictureReviewStatusEnum.PASS.getValue());
-            pictureQueryRequest.setNullSpaceId(true);
+            throw new BusinessException(ErrorCode.OPERATION_ERROR,
+                    "旧公共图库已下线，请使用分享广场或我的相册");
         } else {
             // 私有空间：不过滤审核状态，看所有图片
             User loginUser = userService.getLoginUser(request);
@@ -258,9 +270,8 @@ public class PictureController {
         // 权限校验
         Long spaceId = pictureQueryRequest.getSpaceId();
         if(spaceId == null){
-            // 公共图库：只看审核通过的
-            pictureQueryRequest.setReviewStatus(PictureReviewStatusEnum.PASS.getValue());
-            pictureQueryRequest.setNullSpaceId(true);
+            throw new BusinessException(ErrorCode.OPERATION_ERROR,
+                    "旧公共图库已下线，请使用分享广场或我的相册");
         } else {
             // 私有空间：不过滤审核状态，看所有图片
             User loginUser = userService.getLoginUser(request);
@@ -376,6 +387,21 @@ public class PictureController {
         // 调用service
         int uploadCount = pictureService.uploadPictureByBatch(pictureUploadByBatchRequest, loginUser);
         return ResultUtils.success(uploadCount);
+    }
+
+    private User getOptionalLoginUser(HttpServletRequest request) {
+        try {
+            return userService.getLoginUser(request);
+        } catch (BusinessException e) {
+            return null;
+        }
+    }
+
+    private boolean isOwnerOrAdmin(User loginUser, Picture picture) {
+        if (loginUser == null) {
+            return false;
+        }
+        return picture.getUserId().equals(loginUser.getId()) || userService.isAdmin(loginUser);
     }
 
 

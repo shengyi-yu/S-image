@@ -10,6 +10,8 @@ import java.io.Serializable;
 @Data
 public class AiChatConfirmRequest implements Serializable {
 
+    private Long conversationId;
+
     private Boolean approved;
 
     private static final long serialVersionUID = 1L;

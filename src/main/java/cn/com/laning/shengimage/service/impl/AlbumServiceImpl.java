@@ -392,7 +392,18 @@ public class AlbumServiceImpl extends ServiceImpl<AlbumMapper, Album>
         Page<Picture> picturePage = pictureService.page(
                 new Page<>(pictureQuery.getCurrent(), pictureQuery.getPageSize()),
                 pictureService.getQueryWrapper(pictureQuery));
-        return pictureService.getPictureVOPage(picturePage, request);
+        Page<PictureVO> pictureVOPage = pictureService.getPictureVOPage(picturePage, request);
+        boolean ownerOrAdmin = loginUser != null
+                && (album.getUserId().equals(loginUser.getId()) || userService.isAdmin(loginUser));
+        if (!ownerOrAdmin) {
+            pictureVOPage.getRecords().forEach(pictureVO -> {
+                pictureVO.setSensitiveStatus(null);
+                pictureVO.setSensitiveTags(null);
+                pictureVO.setSensitiveCheckTime(null);
+                pictureVO.setRiskLevel(null);
+            });
+        }
+        return pictureVOPage;
     }
 
     /**

@@ -204,8 +204,8 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         // 按照用户 id 划分目录 => 按照空间划分目录
         String uploadPathPrefix;
         if(spaceId == null){
-            // 公共图库
-            uploadPathPrefix = String.format("public/%s", loginUser.getId());
+            // 个人图库中尚未归档到空间/相册的图片
+            uploadPathPrefix = String.format("library/%s", loginUser.getId());
         } else {
             // 上传到私有空间
             uploadPathPrefix = String.format("space/%s", spaceId);

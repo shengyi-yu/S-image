@@ -19,4 +19,9 @@ public class AiChatRequest implements Serializable {
      * 用户消息
      */
     private String message;
+
+    /**
+     * 目标会话 id。为空时自动创建新会话。
+     */
+    private Long conversationId;
 }

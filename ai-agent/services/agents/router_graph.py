@@ -12,7 +12,8 @@ Router Graph —— 显式 StateGraph 版本的 RouterAgent
 from typing import Annotated, TypedDict
 
 import httpx
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, trim_messages
+from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
@@ -168,12 +169,31 @@ def make_agent_node(llm_with_tools, system_prompt: str):
     节点函数的签名是固定的：输入 state，返回 state 的【增量】。
     """
 
-    def call_model(state: AgentState):
-        messages = state["messages"]
+    def call_model(state: AgentState, config: RunnableConfig):
+        messages = list(state["messages"])
 
         # 第一次进来时，把 system prompt 放在最前面
         if not messages or not isinstance(messages[0], SystemMessage):
             messages = [SystemMessage(content=system_prompt)] + list(messages)
+
+        summary = config.get("configurable", {}).get("summary") if config else None
+        if summary:
+            messages = [
+                messages[0],
+                SystemMessage(content=f"以下是较早对话的压缩摘要，请作为长期上下文：\n{summary}"),
+                *messages[1:],
+            ]
+
+        # Checkpointer 保存完整历史；模型只接收预算内的最近消息，避免上下文无限增长。
+        messages = trim_messages(
+            messages,
+            max_tokens=6000,
+            token_counter=count_tokens_approximately,
+            strategy="last",
+            allow_partial=False,
+            include_system=True,
+            start_on="human",
+        )
 
         # ★ 关键：用 bind_tools 之后的 llm，它才会在回复里带 tool_calls
         response = llm_with_tools.invoke(messages)
@@ -435,14 +455,32 @@ class RouterGraph:
         return builder.compile(checkpointer=InMemorySaver())
 
     async def route_result(self, message: str, thread_id: str = "default",
-                           user_id: int = None) -> dict:
+                           user_id: int = None, history: list[dict] = None,
+                           summary: str = None) -> dict:
         """执行一轮对话并返回结构化结果。"""
         # 显式标注 RunnableConfig：Pylance 会按这个 TypedDict 检查字面量。
         # 不标注的话它推断成 dict[str, dict[str, str]]，和 RunnableConfig 不兼容（误报）
         # user_id 放进 configurable：find_picture 工具从 config 取身份做越权隔离
-        config: RunnableConfig = {"configurable": {"thread_id": thread_id, "user_id": user_id}}
+        config: RunnableConfig = {
+            "configurable": {
+                "thread_id": thread_id,
+                "user_id": user_id,
+                "summary": summary,
+            }
+        }
+
+        state_messages = []
+        snapshot = await self.graph.aget_state(config)
+        if not snapshot.values.get("messages"):
+            for item in history or []:
+                content = item.get("content", "")
+                if item.get("role") == "assistant":
+                    state_messages.append(AIMessage(content=content))
+                elif item.get("role") == "user":
+                    state_messages.append(HumanMessage(content=content))
+        state_messages.append(HumanMessage(content=message))
         result = await self.graph.ainvoke(
-            {"messages": [HumanMessage(content=message)]},
+            {"messages": state_messages},
             config=config,
         )
         return self._to_chat_result(result)

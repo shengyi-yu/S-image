@@ -16,11 +16,18 @@ from typing import Optional, List
 
 # ========== 对话 ==========
 
+class ChatHistoryItem(BaseModel):
+    role: str
+    content: str
+
+
 class ChatRequest(BaseModel):
     message: str
     thread_id: Optional[str] = "default"
     # 台阶 1：登录用户 id（Java 服务端注入，find_picture 越权隔离用）
     user_id: Optional[int] = None
+    history: List[ChatHistoryItem] = []
+    summary: Optional[str] = None
 
 
 class ChatData(BaseModel):
@@ -41,6 +48,11 @@ class ChatConfirmRequest(BaseModel):
     thread_id: Optional[str] = "default"
     user_id: Optional[int] = None
     approved: bool
+
+
+class SummarizeRequest(BaseModel):
+    existing_summary: Optional[str] = None
+    messages: List[ChatHistoryItem] = []
 
 
 # ========== 图片分析 ==========

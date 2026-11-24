@@ -11,6 +11,8 @@ import java.util.List;
 @Data
 public class AiChatResultVO implements Serializable {
 
+    private Long conversationId;
+
     private String reply;
 
     private boolean needConfirm;
