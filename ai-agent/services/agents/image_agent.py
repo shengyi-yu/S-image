@@ -4,6 +4,8 @@ Image Recognition Agent - 图片识别智能体
 职责: 图片内容分析、标签生成、物体识别
 使用多模态模型 (mimo-v2.5)
 """
+import json
+import re
 from typing import List
 from pydantic import BaseModel, Field
 from langchain_openai import ChatOpenAI
@@ -36,19 +38,19 @@ class ImageRecognitionAgent:
             model=self.settings.vision_model,
             api_key=self.settings.vision_api_key,
             base_url=self.settings.vision_base_url,
-            max_completion_tokens=1024,
+            max_completion_tokens=2048,
             default_headers={"Authorization": f"Bearer {self.settings.vision_api_key}"}
         )
         self.system_prompt = """你是一名图片分析员。
 请分析图片内容，并以JSON格式返回结果：
 {
-    "description": "图片描述",
+    "sensitiveTags": ["敏感标签1"],
+    "riskLevel": "low",
+    "description": "简洁图片描述，不超过120字",
     "tags": ["标签1", "标签2"],
     "objects": ["物体1", "物体2"],
     "style": "图片风格",
-    "scene": "场景描述",
-    "sensitiveTags": ["敏感标签1"],
-    "riskLevel": "low"
+    "scene": "场景描述"
 }
 
 【敏感内容识别】（用于内容安全审查）：
@@ -72,8 +74,6 @@ class ImageRecognitionAgent:
         Returns:
             分析结果
         """
-        import json
-
         # 构建多模态消息
         message = HumanMessage(content=[
             {"type": "text", "text": question or "请分析这张图片"},
@@ -86,30 +86,7 @@ class ImageRecognitionAgent:
             message
         ])
 
-        # 解析 JSON结果（带错误处理）
-        try:
-            # 清理响应内容，可能包含 markdown 代码块
-            content = response.content.strip()
-            if content.startswith("```"):
-                # 去掉 ```json 和 ```
-                content = content.split("\n", 1)[1] if "\n" in content else content[3:]
-                if content.endswith("```"):
-                    content = content[:-3]
-                content = content.strip()
-
-            result = json.loads(content)
-            return ImageAnalysisResult(**result)
-        except json.JSONDecodeError:
-            # JSON 解析失败，返回默认结果
-            return ImageAnalysisResult(
-                description=response.content,
-                tags=["解析失败"],
-                objects=[],
-                style="未知",
-                scene="未知",
-                sensitiveTags=[],
-                riskLevel="low",
-            )
+        return _parse_analysis_response(str(response.content))
 
     async def analyze_image(self, image_url: str, question: str = None) -> ImageAnalysisResult:
         """
@@ -155,3 +132,113 @@ class ImageRecognitionAgent:
         """
         result = await self.analyze_image(image_url)
         return result.tags
+
+
+def _clean_json_text(content: str) -> str:
+    text = content.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
+        text = re.sub(r"\s*```$", "", text)
+    start = text.find("{")
+    return text[start:] if start >= 0 else text
+
+
+def _extract_string_field(content: str, field: str) -> str:
+    match = re.search(
+        rf'"{re.escape(field)}"\s*:\s*"((?:\\.|[^"\\])*)"',
+        content,
+        flags=re.DOTALL,
+    )
+    if not match:
+        return ""
+    try:
+        return json.loads(f'"{match.group(1)}"')
+    except json.JSONDecodeError:
+        return match.group(1).replace("\\n", "\n").replace('\\"', '"')
+
+
+def _extract_list_field(content: str, field: str) -> List[str]:
+    match = re.search(
+        rf'"{re.escape(field)}"\s*:\s*\[(.*?)\]',
+        content,
+        flags=re.DOTALL,
+    )
+    if not match:
+        return []
+    values: List[str] = []
+    for raw in re.findall(r'"((?:\\.|[^"\\])*)"', match.group(1)):
+        try:
+            value = json.loads(f'"{raw}"')
+        except json.JSONDecodeError:
+            value = raw
+        if value:
+            values.append(value)
+    return values
+
+
+def _infer_risk_level(sensitive_tags: List[str], fallback: str = "") -> str:
+    normalized = {tag.strip().lower() for tag in sensitive_tags if tag.strip()}
+    high_risk_tags = {
+        "身份证", "护照", "银行卡", "隐私部位", "家庭住址",
+        "id card", "passport", "bank card", "credit card",
+    }
+    medium_risk_tags = {
+        "人脸", "车牌", "手机号", "邮箱", "真实姓名", "个人账号",
+        "face", "license plate", "phone", "email", "address",
+    }
+    if normalized & high_risk_tags:
+        return "high"
+    if normalized & medium_risk_tags:
+        return "medium"
+    if fallback in {"low", "medium", "high"}:
+        return fallback
+    return "low" if not sensitive_tags else "medium"
+
+
+def _parse_analysis_response(content: str) -> ImageAnalysisResult:
+    text = _clean_json_text(content)
+    parsed = None
+
+    candidates = [text]
+    last_brace = text.rfind("}")
+    if last_brace >= 0:
+        candidates.append(text[:last_brace + 1])
+    candidates.extend(
+        re.sub(r",\s*([}\]])", r"\1", candidate)
+        for candidate in list(candidates)
+    )
+    for candidate in candidates:
+        try:
+            value = json.loads(candidate)
+            if isinstance(value, dict):
+                parsed = value
+                break
+        except json.JSONDecodeError:
+            continue
+
+    data = parsed or {}
+    sensitive_tags = data.get("sensitiveTags") or _extract_list_field(text, "sensitiveTags")
+    risk_level = (
+        data.get("riskLevel")
+        or _extract_string_field(text, "riskLevel")
+        or _infer_risk_level(sensitive_tags)
+    )
+    description = data.get("description") or _extract_string_field(text, "description")
+    tags = data.get("tags") or _extract_list_field(text, "tags")
+    objects = data.get("objects") or _extract_list_field(text, "objects")
+    style = data.get("style") or _extract_string_field(text, "style") or "未知"
+    scene = data.get("scene") or _extract_string_field(text, "scene") or "未知"
+
+    if not tags and not description:
+        description = text[:2000]
+        tags = ["解析失败"]
+
+    return ImageAnalysisResult(
+        description=description,
+        tags=tags,
+        objects=objects,
+        style=style,
+        scene=scene,
+        sensitiveTags=sensitive_tags,
+        riskLevel=_infer_risk_level(sensitive_tags, risk_level),
+    )
