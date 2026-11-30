@@ -6,6 +6,17 @@ from services.agents import router_graph
 
 
 class AiManageToolTests(unittest.TestCase):
+    @patch("services.agents.router_graph._get_album_name", return_value="旅行")
+    @patch("services.agents.router_graph._get_picture_name", return_value="海边日落.jpg")
+    def test_dangerous_description_uses_human_names(self, _picture_name, _album_name):
+        description = router_graph.describe_dangerous([{
+            "name": "move_picture",
+            "args": {"picture_id": "1", "album_id": "2"},
+        }], 123)
+        self.assertIn("海边日落.jpg", description)
+        self.assertIn("旅行", description)
+        self.assertNotIn("把图片 1", description)
+
     @patch("services.agents.router_graph.httpx.post")
     def test_find_album_calls_java_with_user_identity(self, post):
         response = Mock()

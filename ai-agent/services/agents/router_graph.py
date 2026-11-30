@@ -91,13 +91,14 @@ def delete_picture(picture_id: str, config: RunnableConfig) -> str:
     if user_id is None:
         return "用户身份缺失，无法删除图片"
     try:
+        picture_name = _get_picture_name(user_id, picture_id)
         result = _call_java_picture_action(
             "/internal/ai/pictures/delete",
             {"userId": user_id, "pictureId": picture_id},
         )
         if result.get("code") != 0:
             return f"删除失败：{result.get('message') or '未知错误'}"
-        return f"已删除图片 {picture_id}"
+        return f"已删除{picture_label(picture_name, picture_id)}"
     except Exception as exc:
         return f"删除失败：{str(exc)}"
 
@@ -114,6 +115,8 @@ def move_picture(picture_id: str, album_id: str, config: RunnableConfig) -> str:
     if user_id is None:
         return "用户身份缺失，无法移动图片"
     try:
+        picture_name = _get_picture_name(user_id, picture_id)
+        album_name = _get_album_name(user_id, album_id)
         result = _call_java_picture_action(
             "/internal/ai/pictures/move",
             {
@@ -129,7 +132,10 @@ def move_picture(picture_id: str, album_id: str, config: RunnableConfig) -> str:
         data = result.get("data") or {}
         if not data.get("moved"):
             return "图片未移动，目标相册要求再次确认"
-        return f"已把图片 {picture_id} 移入相册 {album_id}"
+        return (
+            f"已把{picture_label(picture_name, picture_id)}"
+            f"移入{album_label(album_name, album_id)}"
+        )
     except Exception as exc:
         return f"移动失败：{str(exc)}"
 
@@ -137,6 +143,36 @@ def move_picture(picture_id: str, album_id: str, config: RunnableConfig) -> str:
 def _config_user_id(config: RunnableConfig | None) -> int | None:
     value = config.get("configurable", {}).get("user_id") if config else None
     return _normalize_user_id(value)
+
+
+def _get_picture_name(user_id: int, picture_id: object) -> str | None:
+    try:
+        result = _call_java_picture_action(
+            "/internal/ai/pictures/get",
+            {"userId": user_id, "pictureId": picture_id},
+        )
+        return (result.get("data") or {}).get("name")
+    except Exception:
+        return None
+
+
+def _get_album_name(user_id: int, album_id: object) -> str | None:
+    try:
+        result = _call_java_picture_action(
+            "/internal/ai/albums/get",
+            {"userId": user_id, "albumId": album_id},
+        )
+        return (result.get("data") or {}).get("albumName")
+    except Exception:
+        return None
+
+
+def picture_label(name: str | None, picture_id: object) -> str:
+    return f"图片「{name}」" if name else f"图片 {picture_id}"
+
+
+def album_label(name: str | None, album_id: object) -> str:
+    return f"相册「{name}」" if name else f"相册 {album_id}"
 
 
 def _call_java_picture_action(path: str, payload: dict) -> dict:
@@ -307,7 +343,7 @@ def review_router(state: AgentState) -> str:
     return "tools"
 
 
-def describe_dangerous(tool_calls: list[dict]) -> str:
+def describe_dangerous(tool_calls: list[dict], user_id: int | None = None) -> str:
     """
     把危险的工具调用翻译成【人类能看懂的一句话】
 
@@ -322,17 +358,24 @@ def describe_dangerous(tool_calls: list[dict]) -> str:
         name = tc.get("name", "未知工具")
         args = tc.get("args", {}) or {}
         if name == "delete_picture":
-            parts.append(f"删除图片 {args.get('picture_id', '?')}")
+            picture_id = args.get("picture_id", "?")
+            picture_name = _get_picture_name(user_id, picture_id) if user_id else None
+            parts.append(f"删除{picture_label(picture_name, picture_id)}")
         elif name == "move_picture":
+            picture_id = args.get("picture_id", "?")
+            album_id = args.get("album_id", "?")
+            picture_name = _get_picture_name(user_id, picture_id) if user_id else None
+            album_name = _get_album_name(user_id, album_id) if user_id else None
             parts.append(
-                f"把图片 {args.get('picture_id', '?')} 移到相册 {args.get('album_id', '?')}"
+                f"把{picture_label(picture_name, picture_id)}"
+                f"移到{album_label(album_name, album_id)}"
             )
         else:
             parts.append(f"{name}（参数 {args}）")
     return "；".join(parts) if parts else "未知操作"
 
 
-def confirm_node(state: AgentState) -> dict:
+def confirm_node(state: AgentState, config: RunnableConfig) -> dict:
     """
     危险操作前的确认节点（用 interrupt 暂停）
 
@@ -360,10 +403,14 @@ def confirm_node(state: AgentState) -> dict:
     #   两份数据分工不同：
     #     message    → 给人看（自然语言，说清"做什么、对谁做"）
     #     tool_calls → 给程序看（结构化，前端可以渲染富 UI，比如显示图片缩略图）
+    user_id = _config_user_id(config)
+    actions = [describe_dangerous([tool_call], user_id) for tool_call in dangerous]
+    description = "；".join(actions) if actions else "未知操作"
     answer = interrupt({
         "type": "confirm",
-        "message": f"AI 想执行：{describe_dangerous(dangerous)}。确认吗？",
+        "message": f"AI 想执行：{description}。确认吗？",
         "tool_calls": dangerous,
+        "actions": actions,
     })
 
     # 把用户的选择写进 state，供 after_confirm 路由使用
@@ -495,7 +542,7 @@ class RouterGraph:
         if "__interrupt__" in result:
             interrupts = result["__interrupt__"]
             payload = interrupts[0].value if interrupts else {}
-            actions = [
+            actions = payload.get("actions") or [
                 describe_dangerous([tool_call])
                 for tool_call in payload.get("tool_calls", [])
             ]

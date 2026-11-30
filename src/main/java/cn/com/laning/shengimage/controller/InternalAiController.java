@@ -6,12 +6,15 @@ import cn.com.laning.shengimage.exception.ErrorCode;
 import cn.com.laning.shengimage.exception.ThrowUtils;
 import cn.com.laning.shengimage.model.dto.ai.AiSearchPicturesRequest;
 import cn.com.laning.shengimage.model.dto.ai.AiManagePictureRequest;
+import cn.com.laning.shengimage.model.dto.ai.AiGetAlbumRequest;
 import cn.com.laning.shengimage.model.dto.ai.AiSearchAlbumsRequest;
 import cn.com.laning.shengimage.model.dto.album.AlbumMovePictureRequest;
 import cn.com.laning.shengimage.model.entity.Album;
 import cn.com.laning.shengimage.model.entity.User;
 import cn.com.laning.shengimage.model.vo.AlbumVO;
 import cn.com.laning.shengimage.model.vo.AiSearchPictureVO;
+import cn.com.laning.shengimage.model.vo.AiAlbumRefVO;
+import cn.com.laning.shengimage.model.vo.AiPictureRefVO;
 import cn.com.laning.shengimage.model.vo.AlbumMovePictureResultVO;
 import cn.com.laning.shengimage.service.AlbumService;
 import cn.com.laning.shengimage.service.PictureService;
@@ -132,6 +135,51 @@ public class InternalAiController {
         ThrowUtils.throwIf(user == null, ErrorCode.NO_AUTH_ERROR, "用户不存在");
         pictureService.deletePicture(request.getPictureId(), user);
         return ResultUtils.success(true);
+    }
+
+    /**
+     * 为 AI 确认弹窗解析图片显示名称。
+     */
+    @PostMapping("/pictures/get")
+    public BaseResponse<AiPictureRefVO> getPictureRef(
+            @RequestBody AiManagePictureRequest request,
+            @RequestHeader(value = "X-AI-Token", required = false) String token) {
+        checkToken(token);
+        validateManageRequest(request);
+        User user = userService.getById(request.getUserId());
+        ThrowUtils.throwIf(user == null, ErrorCode.NO_AUTH_ERROR, "用户不存在");
+        cn.com.laning.shengimage.model.entity.Picture picture =
+                pictureService.getById(request.getPictureId());
+        ThrowUtils.throwIf(picture == null, ErrorCode.NOT_FOUND_ERROR, "图片不存在");
+        ThrowUtils.throwIf(!picture.getUserId().equals(user.getId()) && !userService.isAdmin(user),
+                ErrorCode.NO_AUTH_ERROR, "无权访问该图片");
+
+        AiPictureRefVO result = new AiPictureRefVO();
+        result.setId(picture.getId());
+        result.setName(picture.getName());
+        return ResultUtils.success(result);
+    }
+
+    /**
+     * 为 AI 确认弹窗解析相册显示名称。
+     */
+    @PostMapping("/albums/get")
+    public BaseResponse<AiAlbumRefVO> getAlbumRef(
+            @RequestBody AiGetAlbumRequest request,
+            @RequestHeader(value = "X-AI-Token", required = false) String token) {
+        checkToken(token);
+        ThrowUtils.throwIf(request == null || request.getUserId() == null
+                || request.getAlbumId() == null, ErrorCode.PARAMS_ERROR, "相册参数不合法");
+        User user = userService.getById(request.getUserId());
+        ThrowUtils.throwIf(user == null, ErrorCode.NO_AUTH_ERROR, "用户不存在");
+        Album album = albumService.getById(request.getAlbumId());
+        ThrowUtils.throwIf(album == null, ErrorCode.NOT_FOUND_ERROR, "相册不存在");
+        albumService.checkAlbumAuth(user, album);
+
+        AiAlbumRefVO result = new AiAlbumRefVO();
+        result.setId(album.getId());
+        result.setAlbumName(album.getAlbumName());
+        return ResultUtils.success(result);
     }
 
     private void checkToken(String token) {
