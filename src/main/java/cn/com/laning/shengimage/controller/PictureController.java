@@ -71,21 +71,16 @@ public class PictureController {
 
 
     /**
-     * 本地图片上传
-//     * @param multipartFile
-     * @param pictureUploadRequest
-     * @param request
-     * @return+
-     *
-     *
-    @PostMapping("/upload/url")
-//    @AuthCheck(mustRole = UserConstant.ADMIN_ROLE)
+     * 本地文件上传。
+     */
+    @PostMapping("/upload/file")
     public BaseResponse<PictureVO> uploadPicture(
-            @RequestPart("file") MultipartFile multipartFile,
+            @RequestPart("file") MultipartFile file,
             PictureUploadRequest pictureUploadRequest,
             HttpServletRequest request) {
+        ThrowUtils.throwIf(file == null || file.isEmpty(), ErrorCode.PARAMS_ERROR, "文件不能为空");
         User loginUser = userService.getLoginUser(request);
-        PictureVO pictureVO = pictureService.uploadPicture(multipartFile, pictureUploadRequest, loginUser);
+        PictureVO pictureVO = pictureService.uploadPicture(file, pictureUploadRequest, loginUser);
         return ResultUtils.success(pictureVO);
     }
 
