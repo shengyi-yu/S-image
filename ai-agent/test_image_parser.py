@@ -14,6 +14,7 @@ class ImageParserTests(unittest.TestCase):
         self.assertEqual(result.description, "猫咪")
         self.assertEqual(result.tags, ["猫"])
         self.assertEqual(result.riskLevel, "low")
+        self.assertTrue(result.analysisSuccess)
 
     def test_truncated_json_salvages_sensitive_fields(self):
         content = (
@@ -31,11 +32,13 @@ class ImageParserTests(unittest.TestCase):
         self.assertEqual(result.tags, ["游戏注册", "注册表单"])
         self.assertEqual(result.sensitiveTags, ["身份证", "真实姓名", "个人账号"])
         self.assertEqual(result.riskLevel, "high")
+        self.assertTrue(result.analysisSuccess)
 
     def test_invalid_content_falls_back(self):
         result = _parse_analysis_response("模型没有返回结构化数据")
         self.assertEqual(result.tags, ["解析失败"])
         self.assertEqual(result.sensitiveTags, [])
+        self.assertFalse(result.analysisSuccess)
 
 
 if __name__ == "__main__":

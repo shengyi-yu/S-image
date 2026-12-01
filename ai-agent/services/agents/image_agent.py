@@ -23,6 +23,7 @@ class ImageAnalysisResult(BaseModel):
     # 4b 新增：敏感分析（给发布审查用）
     sensitiveTags: List[str] = Field(default_factory=list, description="敏感标签：身份证/人脸/车牌等")
     riskLevel: str = Field(default="low", description="风险等级：low/medium/high")
+    analysisSuccess: bool = Field(default=True, description="模型结果是否被成功解析")
 
 
 class ImageRecognitionAgent:
@@ -229,9 +230,11 @@ def _parse_analysis_response(content: str) -> ImageAnalysisResult:
     style = data.get("style") or _extract_string_field(text, "style") or "未知"
     scene = data.get("scene") or _extract_string_field(text, "scene") or "未知"
 
+    analysis_success = bool(tags and description)
     if not tags and not description:
         description = text[:2000]
         tags = ["解析失败"]
+        analysis_success = False
 
     return ImageAnalysisResult(
         description=description,
@@ -241,4 +244,5 @@ def _parse_analysis_response(content: str) -> ImageAnalysisResult:
         scene=scene,
         sensitiveTags=sensitive_tags,
         riskLevel=_infer_risk_level(sensitive_tags, risk_level),
+        analysisSuccess=analysis_success,
     )

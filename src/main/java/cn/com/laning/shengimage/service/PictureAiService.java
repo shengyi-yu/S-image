@@ -13,6 +13,7 @@ import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
 import javax.annotation.Resource;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 
@@ -59,9 +60,8 @@ public class PictureAiService {
             PictureAiAnalysis analysisLog = createProcessingLog(picture.getId(), attempt);
             try {
                 AiAnalyzeResult result = aiAgentClient.analyze(picture.getUrl(), null);
-                if (result == null || (StrUtil.isBlank(result.getDescription())
-                        && (result.getTags() == null || result.getTags().isEmpty()))) {
-                    markFailed(analysisLog, "AI 分析无结果");
+                if (!isSuccessfulAnalysis(result)) {
+                    markFailed(analysisLog, "AI 分析无结果或结果解析失败");
                     if (!waitBeforeRetry(picture.getId(), attempt)) {
                         return;
                     }
@@ -135,7 +135,7 @@ public class PictureAiService {
         update.setSensitiveStatus(sensitiveStatus);
         update.setSensitiveTags(sensitiveTags == null ? null : JSONUtil.toJsonStr(sensitiveTags));
         update.setSensitiveCheckTime(new Date());
-        update.setRiskLevel(StrUtil.blankToDefault(result.getRiskLevel(), "low"));
+        update.setRiskLevel(deriveRiskLevel(result.getRiskLevel(), sensitiveTags));
 
         boolean updated = pictureMapper.updateById(update) > 0;
         if (!updated) {
@@ -143,5 +143,31 @@ public class PictureAiService {
         } else {
             log.info("AI 标签生成成功, pictureId = {}, tags = {}", pictureId, result.getTags());
         }
+    }
+
+    private boolean isSuccessfulAnalysis(AiAnalyzeResult result) {
+        if (result == null || Boolean.FALSE.equals(result.getAnalysisSuccess())) {
+            return false;
+        }
+        if (result.getTags() != null && result.getTags().contains("解析失败")) {
+            return false;
+        }
+        return StrUtil.isNotBlank(result.getDescription())
+                || (result.getTags() != null && !result.getTags().isEmpty());
+    }
+
+    private String deriveRiskLevel(String riskLevel, List<String> sensitiveTags) {
+        if (StrUtil.isNotBlank(riskLevel)) {
+            return riskLevel;
+        }
+        if (sensitiveTags == null || sensitiveTags.isEmpty()) {
+            return "low";
+        }
+        for (String tag : sensitiveTags) {
+            if (Arrays.asList("身份证", "护照", "银行卡", "隐私部位", "家庭住址").contains(tag)) {
+                return "high";
+            }
+        }
+        return "medium";
     }
 }

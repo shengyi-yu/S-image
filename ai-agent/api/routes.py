@@ -152,6 +152,7 @@ async def analyze(request: AnalyzeRequest):
                 sensitiveTags=result.sensitiveTags,
                 riskLevel=result.riskLevel,
                 modelVersion=image_agent.settings.vision_model,
+                analysisSuccess=result.analysisSuccess,
             )
         )
     except Exception as e:

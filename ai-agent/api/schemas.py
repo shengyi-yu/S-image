@@ -74,6 +74,7 @@ class AnalyzeData(BaseModel):
     sensitiveTags: List[str] = []
     riskLevel: str = "low"
     modelVersion: str = ""
+    analysisSuccess: bool = True
 
 
 class AnalyzeResponse(BaseModel):

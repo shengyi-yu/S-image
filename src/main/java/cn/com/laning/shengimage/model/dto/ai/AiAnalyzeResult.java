@@ -56,4 +56,9 @@ public class AiAnalyzeResult implements Serializable {
      * 产生本次结果的多模态模型版本。
      */
     private String modelVersion;
+
+    /**
+     * 模型结果是否被成功解析。false 表示不能据此更新敏感状态。
+     */
+    private Boolean analysisSuccess;
 }
